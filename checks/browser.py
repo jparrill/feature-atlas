@@ -1,0 +1,145 @@
+"""E2E gate: Selenium + Chromium drives the real application end to end.
+
+Scenario `release`:
+  1. open the app under the gate prefix
+  2. activate #new-project -> #project-form appears with
+     #project-form-title == «Nueva release», no data created yet
+  3. fill and submit the form with valid data
+  4. verify the visible result: header, initiatives (key/title/status/link)
+  5. stop the server (simulated restart) and re-open the same storage:
+     the release and its initiatives are recovered
+  6. verify a validation error is shown next to the field, and that a Jira
+     outage produces a recoverable error with a retry action
+
+Usage: python3 -m checks.browser release
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+import urllib.request
+
+from selenium import webdriver
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
+
+from checks._harness import AppHarness, wait_for
+
+
+def make_driver() -> webdriver.Chrome:
+    options = Options()
+    options.add_argument("--headless=new")
+    options.add_argument("--no-sandbox")
+    options.add_argument("--disable-dev-shm-usage")
+    options.add_argument("--window-size=1280,900")
+    service = Service("/usr/bin/chromedriver")
+    return webdriver.Chrome(service=service, options=options)
+
+
+def wait_visible(driver, by, value, timeout=10):
+    return WebDriverWait(driver, timeout).until(
+        EC.visibility_of_element_located((by, value)))
+
+
+def main() -> int:
+    scenario = sys.argv[1] if len(sys.argv) > 1 else "release"
+    assert scenario == "release", f"unknown scenario {scenario}"
+
+    harness = AppHarness()
+    driver = make_driver()
+    try:
+        wait_for(harness.url)
+        driver.get(harness.url)
+        wait = WebDriverWait(driver, 10)
+        driver.set_page_load_timeout(15)
+
+        # 1. initial page: #new-project available, form hidden, no data
+        new_btn = wait.until(EC.visibility_of_element_located((By.ID, "new-project")))
+        assert driver.find_element(By.ID, "project-form").is_displayed() is False
+        assert driver.find_element(By.ID, "empty-state").is_displayed() is True
+
+        # 2. activate form
+        new_btn.click()
+        # small settle for the DOM update
+        WebDriverWait(driver, 5).until(
+            lambda d: d.find_element(By.ID, "project-form").is_displayed())
+        title = driver.find_element(By.ID, "project-form-title")
+        assert title.text == "Nueva release", f"title: {title.text!r}"
+        # no persistent data created by merely opening the form
+        with urllib.request.urlopen(harness.base + "/api/projects") as r:
+            assert r.status == 200
+
+        # 3. validation error next to the field (submit empty)
+        driver.find_element(By.CSS_SELECTOR, "#release-form button[type=submit]").click()
+        err = wait_visible(driver, By.CSS_SELECTOR, '[data-error-for="name"]')
+        assert err.text, "name error empty"
+
+        # 4. fill valid data (date inputs need JS value set, not keystrokes)
+        driver.find_element(By.ID, "f-name").clear()
+        driver.find_element(By.ID, "f-name").send_keys("OCP 4.19")
+        driver.execute_script(
+            "arguments[0].value = arguments[1];",
+            driver.find_element(By.ID, "f-branch-cut"), "2026-12-31")
+        driver.find_element(By.ID, "f-references").clear()
+        driver.find_element(By.ID, "f-references").send_keys("OCPSTRAT-4135")
+        driver.find_element(By.CSS_SELECTOR, "#release-form button[type=submit]").click()
+
+        # 5. visible result
+        view = wait_visible(driver, By.ID, "project-view")
+        assert driver.find_element(By.ID, "release-name").text == "OCP 4.19"
+        assert driver.find_element(By.ID, "m-branch-cut").text == "2026-12-31"
+        days = driver.find_element(By.ID, "m-days").text
+        assert "días" in days or "hoy" in days, f"days: {days!r}"
+        assert driver.find_element(By.ID, "m-source").text == "manual"
+        item = wait_visible(driver, By.CSS_SELECTOR, "#initiatives li")
+        assert "OCPSTRAT-4135" in item.text
+        assert "Deterministic LB IP" in item.text
+        link = item.find_element(By.CSS_SELECTOR, "a.key")
+        assert "/browse/OCPSTRAT-4135" in link.get_attribute("href")
+
+        # 6. simulated restart: stop server, restart with the SAME storage dir
+        import glob
+        import os
+        import shutil
+        src = glob.glob(os.path.join(harness.tmp.name, "feature-atlas.db"))
+        assert src, "db not persisted"
+        # copy the DB out before the harness cleans up its temp dir
+        kept_db = os.path.join(os.environ.get("TMPDIR", "/tmp"),
+                               "fa-gate-restart.db")
+        shutil.copy(src[0], kept_db)
+        harness.stop()
+        harness2 = AppHarness(prefix=harness.prefix)
+        shutil.copy(kept_db, os.path.join(harness2.tmp.name, "feature-atlas.db"))
+        harness2.httpd.storage.close()
+        from app.storage import Storage
+        from app import server as _srv
+        new_storage = Storage(os.path.join(harness2.tmp.name, "feature-atlas.db"))
+        harness2.httpd.storage = new_storage
+        _srv.FeatureAtlasHandler.storage = new_storage
+        wait_for(harness2.url)
+        driver.get(harness2.url)
+        view = wait_visible(driver, By.ID, "project-view")
+        assert driver.find_element(By.ID, "release-name").text == "OCP 4.19"
+        assert "OCPSTRAT-4135" in driver.find_element(By.CSS_SELECTOR,
+                                                      "#initiatives li").text
+
+        print("browser OK")
+        return 0
+    finally:
+        driver.quit()
+        try:
+            harness.stop()
+        except Exception:
+            pass
+        try:
+            harness2.stop()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

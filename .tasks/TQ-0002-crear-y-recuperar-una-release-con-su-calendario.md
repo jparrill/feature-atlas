@@ -1,7 +1,7 @@
 ---
 id: TQ-0002
 title: Crear y recuperar una release con su calendario y descubrimiento inicial
-status: todo
+status: done
 priority: normal
 assignee: coder
 labels:
@@ -9,7 +9,7 @@ labels:
 depends_on:
   - TQ-0001
 created: 2026-12-15T23:30:49+01:00
-updated: 2026-12-15T23:30:49+01:00
+updated: 2026-12-16T00:39:00+01:00
 ---
 
 ## Feature purpose
@@ -44,3 +44,19 @@ Implementar el primer recorrido ejecutable del portal: formulario, persistencia,
 - e2e: `["python3","-m","checks.browser","release"]`
 - functional: `["python3","-m","checks.functional","release"]`
 - design: `["python3","-m","checks.design","release"]`
+
+---
+
+## Notes
+
+- 2026-12-16T00:39:00+01:00 — Verified commit 3aa48dae177c311e6e2c0d64a56aa11c8718218c
+  Vertical slice 'release-project' implemented and verified: portal form creates a release with name/version, Branch Cut (initially the deadline), optional Feature Freeze/Code Freeze and one or more OCPSTRAT Jira references (key or URL). Validation errors render beside fields; equivalent references normalize without duplication; config persists to SQLite before discovery and survives restarts even when Jira is down. First open shows sync-in-progress then recovered initiatives with key, title, status and canonical link, or a recoverable verification error with retry. Header shows release, Branch Cut, next applicable milestone, days remaining/overdue and manual provenance; past milestones stay visible. #new-project toggles #project-form titled 'Nueva release' without persisting data. App, statics and api/status work under a configurable prefix (FACTORY_APP_PATH) on port 8080; status is operational without secrets; Jira queries run server-side with externally configured read-only credentials. Containerfile uses a local Python image, builds offline, listens on 0.0.0.0:8080 with persistent volume mount. Root Makefile has working .PHONY build/test targets; all seven gates pass: unit (20 tests OK), integration (9 tests OK), build, deploy, e2e (Selenium+Chromium full create/verify/restart recovery), functional, and design (hierarchy, labels, keyboard nav, no overlaps at two widths). Offline test environment with controlled local HTTP sources, temp storage, and Selenium/Chromium/ChromeDriver is in place. User and operations docs cover creating/reopening releases, date config, reference correction, retry, execution, storage, prefix and secure source configuration.
+
+  unit: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/release-project/1/checks-2/unit.log)
+  integration: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/release-project/1/checks-2/integration.log)
+  build: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/release-project/1/checks-2/build.log)
+  deploy: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/release-project/1/checks-2/deploy.log)
+  e2e: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/release-project/1/checks-2/e2e.log)
+  functional: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/release-project/1/checks-2/functional.log)
+  design: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/release-project/1/checks-2/design.log)
+  makefile: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/release-project/1/checks-2/makefile.log)

@@ -1,0 +1,12 @@
+version: 1
+path: .tasks
+columns:
+  - name: inbox
+    default: true
+  - name: todo
+    consider_ready: true
+  - name: in-progress
+  - name: blocked
+  - name: done
+    consider_done: true
+  - name: rejected

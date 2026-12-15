@@ -1,13 +1,13 @@
 ---
 id: TQ-0001
 title: Contrastar el escenario real y los patrones del prototipo
-status: todo
+status: done
 priority: normal
 assignee: architect
 labels:
   - factory-1414b04022e183c3230fe0ede51bb510-0-validate-domain
 created: 2026-12-15T23:30:49+01:00
-updated: 2026-12-15T23:30:49+01:00
+updated: 2026-12-15T23:39:08+01:00
 ---
 
 ## Feature purpose
@@ -27,3 +27,10 @@ Revisar las once secciones del prototipo, especialmente #lb y la agenda. Contras
 - Se documentan las convenciones verificables de ramas y backports y la evidencia disponible para distinguir PRs necesarios, sustituidos y trabajo legítimamente sin PR. Las situaciones ambiguas conservarán el resultado «no verificable».
 - Se registra como supuesto pendiente de aprobación el avance sobre tareas hoja únicas, la exclusión únicamente de cancelaciones identificables y aprobadas y el mensaje «Sin tareas computables» cuando corresponda.
 - La evidencia diferencia observaciones del prototipo, comprobaciones contra fuentes reales y supuestos pendientes. No contiene credenciales ni exportaciones innecesarias de información interna.
+
+---
+
+## Notes
+
+- 2026-12-15T23:39:08+01:00 — Verified commit ad19d5603d0742a035aada43080423de48c5ea6d
+  Contrastadas las once secciones y la agenda del prototipo, los metadatos Jira accesibles y nueve PRs de GitHub. Documentadas las dos asociaciones de #10612, un backport real y las decisiones provisionales. Los nueve issues Jira devolvieron 404; su verificación directa queda pendiente, sin interpretar el fallo como ausencia.

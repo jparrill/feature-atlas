@@ -1,7 +1,7 @@
 ---
 id: TQ-0007
 title: Explicar la entrega y filtrar el trabajo que requiere atención
-status: todo
+status: done
 priority: normal
 assignee: coder
 labels:
@@ -10,7 +10,7 @@ depends_on:
   - TQ-0005
   - TQ-0006
 created: 2026-12-15T23:30:49+01:00
-updated: 2026-12-15T23:30:49+01:00
+updated: 2026-12-16T08:06:58+01:00
 ---
 
 ## Feature purpose
@@ -46,3 +46,21 @@ Combinar las condiciones Jira, la evidencia de PRs, las ramas verificadas y la f
 - e2e: `["python3","-m","checks.browser","mvp"]`
 - functional: `["python3","-m","checks.functional","mvp"]`
 - design: `["python3","-m","checks.design","mvp"]`
+
+---
+
+## Notes
+
+- 2026-12-16T07:59:06+01:00 — todo attempt 1:
+  context deadline exceeded
+- 2026-12-16T08:06:58+01:00 — Verified commit 4482e5906f015c34fc0e7705a8befcc6e517c9d5
+  All approved gates pass against the recovered implementation; no edits required. The implementation satisfies the delivery-attention criteria: per-element delivery state combining Jira conditions, PR evidence, branch compatibility, and source freshness; unverified delivery where PR necessity, no-PR legitimacy, or release-branch mapping cannot be determined; filters for absent objectives, blocked items, and unfused PRs preserving map context; user documentation in place.
+
+  unit: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/delivery-attention/2/checks-1/unit.log)
+  integration: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/delivery-attention/2/checks-1/integration.log)
+  build: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/delivery-attention/2/checks-1/build.log)
+  deploy: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/delivery-attention/2/checks-1/deploy.log)
+  e2e: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/delivery-attention/2/checks-1/e2e.log)
+  functional: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/delivery-attention/2/checks-1/functional.log)
+  design: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/delivery-attention/2/checks-1/design.log)
+  makefile: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/delivery-attention/2/checks-1/makefile.log)

@@ -1,7 +1,7 @@
 ---
 id: TQ-0008
 title: Contrastar el MVP con el escenario real y el prototipo
-status: todo
+status: done
 priority: normal
 assignee: architect
 labels:
@@ -9,7 +9,7 @@ labels:
 depends_on:
   - TQ-0007
 created: 2026-12-15T23:30:49+01:00
-updated: 2026-12-15T23:30:49+01:00
+updated: 2026-12-16T08:12:02+01:00
 ---
 
 ## Feature purpose
@@ -30,3 +30,10 @@ Revisar el recorrido implementado en un entorno autorizado con credenciales de s
 - Se revisan los supuestos D-01 a D-13 y se distinguen las decisiones validadas de las aún provisionales, especialmente denominador, cancelaciones, tareas sin PR, obligatoriedad de PRs, ramas y cobertura GitHub.
 - Se confirma que los datos y secretos permanecen en el entorno autorizado, que no hay escrituras en Jira o GitHub y que el recorrido público de smoke no modifica proyectos.
 - La revisión deja constancia de cualquier impedimento de aceptación sin convertir la falta de acceso o evidencia en un resultado satisfactorio.
+
+---
+
+## Notes
+
+- 2026-12-16T08:12:02+01:00 — Verified commit 0d0b62b7e90fa6affad272ef6e598e574d969412
+  Revisión documentada con trazabilidad AC-01–AC-50 y D-01–D-13. Pasaron 172 pruebas offline y se ejecutó el recorrido aislado en Chromium. La aceptación queda bloqueada por defectos de reconciliación, sincronización y entrega, además de la validación Jira real pendiente.

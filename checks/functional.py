@@ -55,6 +55,8 @@ def main() -> int:
         return run_progress()
     if scenario == "refresh":
         return run_refresh()
+    if scenario == "mvp":
+        return run_mvp()
     raise AssertionError(f"unknown scenario {scenario}")
 
 
@@ -530,6 +532,186 @@ def run_refresh() -> int:
             except AttributeError:
                 pass
             h.stop()
+
+
+def run_mvp() -> int:
+    """Accumulated MVP functional walkthrough over the real HTTP API:
+
+    create the release, discover the accepted scenario, expand the scope,
+    verify counts / progress / per-element delivery, apply the attention
+    filters (confirmed-only results, context preserved, scope untouched),
+    simulate an independent Jira change and a GitHub failure with recovery,
+    and verify persistence across a simulated restart.
+    """
+    import json
+    import os
+    import shutil
+    import glob
+    from tests.mock_github import MockGithub
+    from tests.mock_jira import MockJira
+    from app import jira as jmod
+    from app import github as gmod
+    from app import server as _srv
+
+    issues = {
+        "OCPSTRAT-4135": {
+            "summary": "Deterministic LB IP, Day 1", "status": "In Progress",
+            "type": "Feature", "target_versions": ["4.19"],
+            "links": [{"key": "OSDOCS-24798", "name": "is documented by",
+                       "outgoing": False}],
+        },
+        "CNTRLPLANE-5197": {"summary": "Dev epic", "status": "In Progress",
+                            "type": "Epic", "parent": "OCPSTRAT-4135",
+                            "target_versions": ["4.19"]},
+        "CNTRLPLANE-5198": {"summary": "s1", "status": "Closed",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5200": {"summary": "s3", "status": "In Progress",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5276": {"summary": "t", "status": "Closed",
+                            "type": "Task", "parent": "CNTRLPLANE-5197",
+                            "dev_links": [{"repo": "openshift/hypershift",
+                                           "number": 10612}]},
+        "OSDOCS-24798": {"summary": "Docs", "status": "New", "type": "Epic"},
+        "OCPSTRAT-9": {"summary": "Iniciativa de ejemplo", "status": "To Do",
+                       "type": "Feature"},
+    }
+
+    os.environ["FA_BRANCH_CORRESPONDENCE"] = json.dumps({
+        "openshift/hypershift": {"4.19": "main"},
+        "openshift/release": {"4.19": "release-4.19"},
+    })
+    h = AppHarness()
+    h.jira.stop()
+    h.gh = MockGithub()
+    h.jira = MockJira(issues)
+    os.environ["JIRA_BASE_URL"] = h.jira.base_url
+    os.environ["GITHUB_API_URL"] = h.gh.base_url
+    os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
+    jc = jmod.JiraClient(base_url=h.jira.base_url, user="gate-reader",
+                         token="gate-token-do-not-log")
+    gc = gmod.GithubClient(api_url=h.gh.base_url, token="gate-gh-token",
+                           repos=["openshift/hypershift", "openshift/release"])
+    h.httpd.jira_client = jc
+    h.httpd.gh_client = gc
+    _srv.FeatureAtlasHandler.jira_client = jc
+    _srv.FeatureAtlasHandler.gh_client = gc
+    try:
+        wait_for(h.url)
+        base = h.base
+
+        # 1. create
+        code, body = _post(base + "/api/releases",
+                           {"name": "OCP 4.19", "branch_cut": _d(16),
+                            "references": "OCPSTRAT-4135"})
+        assert code == 201, code
+        assert body["sync"]["state"] == "ok"
+
+        # 2. discovery: hierarchy + PRs
+        m = body["map"]
+        epic = [c for c in m["initiatives"][0]["children"]
+                if c["key"] == "CNTRLPLANE-5197"]
+        assert epic
+        assert {c["key"] for c in epic[0]["children"]} == {
+            "CNTRLPLANE-5198", "CNTRLPLANE-5200", "CNTRLPLANE-5276"}
+        assert body["pr_counts"]["pr_total"] >= 1
+
+        # 3. expand the scope
+        code, body2 = _post(base + "/api/add-reference",
+                            {"reference": "OCPSTRAT-9", "kind": "initiative"})
+        assert code == 201
+        assert {i["key"] for i in body2["map"]["initiatives"]} == \
+            {"OCPSTRAT-4135", "OCPSTRAT-9"}
+
+        # 4. counts + progress + delivery
+        assert body2["counts"]["scope_total"] == 6
+        g = body2["progress"]["global"]
+        assert g["total"] == 3 and g["completed"] == 2, g
+        d = body2["delivery"]
+        # 5198: Closed, no associated PR, complete coverage -> without_pr.
+        assert d["CNTRLPLANE-5198"]["state"] == "without_pr"
+        # 5276: Closed, open linked PR 10612 (valid main) -> pending.
+        assert d["CNTRLPLANE-5276"]["state"] in ("pending_pr",
+                                                 "backport_pending")
+        # 5200: In Progress -> pending_jira regardless of PRs.
+        assert d["CNTRLPLANE-5200"]["state"] == "pending_jira"
+        # No second global delivery percentage.
+        assert "delivery_percent" not in json.dumps(body2)
+
+        # 5. attention filters
+        att = body2["attention"]
+        # missing targets: only confirmed absences (none in this scenario).
+        assert all(r["reason"] == "objetivo ausente"
+                   for r in att["missing_targets"])
+        assert all("CNTRLPLANE-5197" != r["key"]
+                   for r in att["missing_targets"])
+        # unmerged PRs: 10612 (open) is present with context; merged 10613
+        # is not (it is not associated to any in-scope ticket anyway).
+        unmerged = {(r["pr"]["repo"], r["pr"]["number"])
+                    for r in att["unmerged_prs"]}
+        assert ("openshift/hypershift", 10612) in unmerged
+        assert all(r["context"] for r in att["unmerged_prs"])
+        # blocked: none in this scenario.
+        assert att["blocked"] == []
+        # filters do not modify the persistent scope.
+        code3, body3 = _post(base + "/api/retry", {})
+        assert code3 == 200
+        assert body3["counts"]["scope_total"] == 6
+
+        # 6. independent change: Jira update picked up
+        h.jira.issues["OCPSTRAT-4135"]["status"] = "Closed"
+        code4, body4 = _post(base + "/api/retry", {})
+        assert next(i["status"] for i in body4["items"]
+                    if i["key"] == "OCPSTRAT-4135") == "Closed"
+        # GitHub failure: PRs preserved, Jira still updates
+        h.gh.fail = True
+        h.jira.issues["OCPSTRAT-4135"]["status"] = "Release Pending"
+        code5, body5 = _post(base + "/api/retry", {})
+        assert body5["pr_counts"]["pr_total"] >= 1
+        assert body5["sync"]["sources"]["github"]["error"] is not None
+        # Recovery
+        h.gh.fail = False
+        code6, body6 = _post(base + "/api/retry", {})
+        assert body6["sync"]["sources"]["github"]["error"] is None
+        assert body6["sync"]["state"] == "ok"
+
+        # 7. restart: persistence recovered
+        src = glob.glob(os.path.join(h.tmp.name, "feature-atlas.db"))
+        kept_db = os.path.join(os.environ.get("TMPDIR", "/tmp"),
+                               "fa-func-mvp-restart.db")
+        shutil.copy(src[0], kept_db)
+        h.stop()
+        h2 = AppHarness(prefix=h.prefix)
+        shutil.copy(kept_db, os.path.join(h2.tmp.name, "feature-atlas.db"))
+        h2.httpd.storage.close()
+        from app.storage import Storage
+        h2.httpd.storage = Storage(os.path.join(h2.tmp.name,
+                                                "feature-atlas.db"))
+        _srv.FeatureAtlasHandler.storage = h2.httpd.storage
+        h2.httpd.jira_client = jc
+        h2.httpd.gh_client = gc
+        wait_for(h2.url)
+        with urllib.request.urlopen(h2.base + "/api/projects") as r:
+            body7 = json.loads(r.read().decode())
+        assert body7["release"]["name"] == "OCP 4.19"
+        assert "OCPSTRAT-9" in {i["key"] for i in body7["map"]["initiatives"]}
+        assert body7["delivery"]
+
+        print("functional OK")
+        return 0
+    finally:
+        os.environ.pop("FA_BRANCH_CORRESPONDENCE", None)
+        try:
+            h.gh.stop()
+        except AttributeError:
+            pass
+        try:
+            h.stop()
+        except Exception:
+            pass
+        try:
+            h2.stop()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

@@ -57,6 +57,8 @@ def main() -> int:
         return run_progress()
     if scenario == "refresh":
         return run_refresh()
+    if scenario == "mvp":
+        return run_mvp()
     raise AssertionError(f"unknown scenario {scenario}")
 
 
@@ -493,6 +495,248 @@ def run_refresh() -> int:
         driver.quit()
         try:
             harness.stop()
+        except Exception:
+            pass
+
+
+def run_mvp() -> int:
+    """Accumulated MVP walkthrough (offline, real application):
+
+    1. create the release (OCP 4.19 / OCPSTRAT-4135) with a controlled mock
+       Jira + GitHub;
+    2. discover the accepted scenario (hierarchy + PRs);
+    3. expand the scope with a second initiative;
+    4. check counts, the Jira progress and the per-element delivery block;
+    5. apply the three attention filters in the DOM (context preserved,
+       return to the full map);
+    6. simulate independent changes/failures (Jira status change; GitHub
+       outage preserving PRs) and verify recovery;
+    7. restart the server with the same storage and verify the persisted
+       state (release, scope, delivery) is recovered.
+    """
+    import glob
+    import json
+    import os
+    import shutil
+    import urllib.request
+    from tests.mock_github import MockGithub
+    from tests.mock_jira import MockJira
+    from app import jira as jmod
+    from app import github as gmod
+    from app import server as _srv
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.support import expected_conditions as EC
+
+    issues = {
+        "OCPSTRAT-4135": {
+            "summary": "Deterministic LB IP, Day 1", "status": "In Progress",
+            "type": "Feature",
+            "target_versions": ["4.19"],
+            "links": [{"key": "OSDOCS-24798", "name": "is documented by",
+                       "outgoing": False}],
+        },
+        "CNTRLPLANE-5197": {"summary": "Dev epic", "status": "In Progress",
+                            "type": "Epic", "parent": "OCPSTRAT-4135",
+                            "target_versions": ["4.19"]},
+        "CNTRLPLANE-5198": {"summary": "s1", "status": "Closed",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5200": {"summary": "s3", "status": "In Progress",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5276": {"summary": "t", "status": "Closed",
+                            "type": "Task", "parent": "CNTRLPLANE-5197",
+                            "dev_links": [{"repo": "openshift/hypershift",
+                                           "number": 10612}]},
+        "OSDOCS-24798": {"summary": "Docs", "status": "New", "type": "Epic"},
+        "OCPSTRAT-9": {"summary": "Iniciativa de ejemplo", "status": "To Do",
+                       "type": "Feature"},
+    }
+
+    os.environ["FA_BRANCH_CORRESPONDENCE"] = json.dumps({
+        "openshift/hypershift": {"4.19": "main"},
+        "openshift/release": {"4.19": "release-4.19"},
+    })
+    harness = AppHarness()
+    harness.jira.stop()
+    harness.gh = MockGithub()
+    harness.jira = MockJira(issues)
+    os.environ["JIRA_BASE_URL"] = harness.jira.base_url
+    os.environ["GITHUB_API_URL"] = harness.gh.base_url
+    os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
+    jc = jmod.JiraClient(base_url=harness.jira.base_url,
+                         user="gate-reader", token="gate-token-do-not-log")
+    gc = gmod.GithubClient(api_url=harness.gh.base_url, token="gate-gh-token",
+                           repos=["openshift/hypershift", "openshift/release"])
+    harness.httpd.jira_client = jc
+    harness.httpd.gh_client = gc
+    _srv.FeatureAtlasHandler.jira_client = jc
+    _srv.FeatureAtlasHandler.gh_client = gc
+    driver = make_driver()
+    try:
+        wait_for(harness.url)
+        driver.get(harness.url)
+        wait = WebDriverWait(driver, 10)
+
+        # 1. create the release
+        wait.until(EC.visibility_of_element_located((By.ID, "new-project"))).click()
+        wait.until(EC.visibility_of_element_located((By.ID, "project-form")))
+        driver.find_element(By.ID, "f-name").send_keys("OCP 4.19")
+        driver.execute_script(
+            "arguments[0].value = arguments[1];",
+            driver.find_element(By.ID, "f-branch-cut"), "2026-12-31")
+        driver.find_element(By.ID, "f-references").send_keys("OCPSTRAT-4135")
+        driver.find_element(By.CSS_SELECTOR,
+                            "#release-form button[type=submit]").click()
+
+        # 2. discovery: the scenario is visible
+        wait_visible(driver, By.ID, "project-view")
+        wait_visible(driver, By.CSS_SELECTOR, "#initiatives li.node")
+        counts = driver.find_element(By.ID, "scope-counts").text
+        assert "Alcance:" in counts, counts
+
+        # 3. expand the scope
+        driver.find_element(By.ID, "f-ref").send_keys("OCPSTRAT-9")
+        driver.execute_script(
+            "arguments[0].value='initiative';",
+            driver.find_element(By.ID, "f-ref-kind"))
+        driver.find_element(By.CSS_SELECTOR,
+                            "#add-ref-form button[type=submit]").click()
+        WebDriverWait(driver, 8).until(
+            lambda d: "OCPSTRAT-9" in
+            " ".join(n.get_attribute("data-key") or ""
+                     for n in d.find_elements(By.CSS_SELECTOR,
+                                              "#initiatives li.node")))
+
+        # 4. progress + delivery visible
+        wait_visible(driver, By.ID, "progress")
+        wait_until = WebDriverWait(driver, 10)
+        wait_until.until(
+            lambda d: d.find_element(By.ID, "progress-global").text)
+        # The delivery block is in the API payload.
+        with urllib.request.urlopen(harness.base + "/api/projects") as r:
+            body = json.loads(r.read().decode())
+        assert body["delivery"], "delivery block missing"
+        assert body["attention"], "attention block missing"
+        # 5276 is Closed with an open linked PR (10612) -> not delivered.
+        assert body["delivery"]["CNTRLPLANE-5276"]["state"] != "delivered"
+        # 5198 is Closed with no associated PR and complete coverage ->
+        # legitimately without PR (finished).
+        assert body["delivery"]["CNTRLPLANE-5198"]["state"] == "without_pr"
+
+        # 5. attention filters in the DOM with context
+        att = driver.find_element(By.ID, "attention")
+        assert att.is_displayed()
+        filters = driver.find_elements(
+            By.CSS_SELECTOR, ".attention-filter summary")
+        labels = " ".join(f.text for f in filters)
+        assert "Objetivos ausentes" in labels
+        assert "Bloqueados" in labels
+        assert "PRs sin fusionar" in labels
+        # The unmerged PRs filter lists 10612 (open) with its ticket context.
+        driver.find_elements(
+            By.CSS_SELECTOR,
+            '[data-filter="unmerged_prs"] summary')[0].click()
+        WebDriverWait(driver, 5).until(
+            lambda d: d.find_elements(By.CSS_SELECTOR,
+                                      '[data-filter="unmerged_prs"] li'))
+        rows = driver.find_elements(
+            By.CSS_SELECTOR, '[data-filter="unmerged_prs"] li')
+        row = next(r for r in rows if "10612" in r.text)
+        assert "10612" in row.text, row.text
+        assert "CNTRLPLANE" in row.text, "context lost in filter"
+        # The full map is still present (filters do not remove it).
+        assert driver.find_elements(By.CSS_SELECTOR, "#initiatives li.node")
+
+        # 6. independent change: Jira status change is picked up by refresh.
+        # Refreshes are driven through the API (deterministic); the page is
+        # reloaded to observe the persisted result (no reimport).
+        import time
+
+        def refresh_until(pred, timeout=20):
+            deadline = time.time() + timeout
+            last = None
+            while time.time() < deadline:
+                try:
+                    with urllib.request.urlopen(
+                            urllib.request.Request(
+                                harness.base + "/api/retry",
+                                data=b"", method="POST")) as r:
+                        last = json.loads(r.read().decode())
+                except Exception:
+                    last = None
+                if last and pred(last):
+                    return last
+                time.sleep(0.3)
+            return last
+
+        harness.jira.issues["OCPSTRAT-4135"]["status"] = "Release Pending"
+        refresh_until(lambda b: next((i["status"] for i in b["items"]
+                                      if i["key"] == "OCPSTRAT-4135"),
+                                     None) == "Release Pending")
+        driver.get(harness.url)
+        wait_visible(driver, By.ID, "project-view")
+        WebDriverWait(driver, 10).until(
+            lambda d: "Release Pending" in
+            d.find_element(By.CSS_SELECTOR, "#initiatives li").text)
+        # Independent GitHub failure: PRs preserved, Jira still served.
+        harness.gh.fail = True
+        harness.jira.issues["OCPSTRAT-4135"]["status"] = "Closed"
+        body2 = refresh_until(lambda b: next((i["status"] for i in b["items"]
+                                              if i["key"] == "OCPSTRAT-4135"),
+                                             None) == "Closed")
+        assert body2, "retry did not return a payload"
+        assert body2["pr_counts"]["pr_total"] >= 1, "PRs lost on GitHub outage"
+        assert body2["sync"]["sources"]["github"]["error"] is not None
+        # Recovery: GitHub comes back, the warning clears.
+        harness.gh.fail = False
+        body3 = refresh_until(lambda b:
+                              b["sync"]["sources"]["github"]["error"] is None)
+        assert body3 and body3["sync"]["sources"]["github"]["error"] is None
+
+        # 7. restart with the same storage: state recovered
+        src = glob.glob(os.path.join(harness.tmp.name, "feature-atlas.db"))
+        assert src, "db not persisted"
+        kept_db = os.path.join(os.environ.get("TMPDIR", "/tmp"),
+                               "fa-gate-mvp-restart.db")
+        shutil.copy(src[0], kept_db)
+        harness.stop()
+        harness2 = AppHarness(prefix=harness.prefix)
+        shutil.copy(kept_db, os.path.join(harness2.tmp.name,
+                                          "feature-atlas.db"))
+        harness2.httpd.storage.close()
+        from app.storage import Storage
+        new_storage = Storage(os.path.join(harness2.tmp.name,
+                                           "feature-atlas.db"))
+        harness2.httpd.storage = new_storage
+        _srv.FeatureAtlasHandler.storage = new_storage
+        # Point the restarted server at the same mocks (still running).
+        harness2.httpd.jira_client = jc
+        harness2.httpd.gh_client = gc
+        wait_for(harness2.url)
+        driver.get(harness2.url)
+        wait_visible(driver, By.ID, "project-view")
+        assert driver.find_element(By.ID, "release-name").text == "OCP 4.19"
+        with urllib.request.urlopen(harness2.base + "/api/projects") as r:
+            body4 = json.loads(r.read().decode())
+        assert body4["delivery"], "delivery not recovered after restart"
+        assert "OCPSTRAT-9" in {i["key"]
+                                for i in body4["map"]["initiatives"]}, \
+            "manual scope addition not recovered after restart"
+
+        print("browser OK")
+        return 0
+    finally:
+        os.environ.pop("FA_BRANCH_CORRESPONDENCE", None)
+        driver.quit()
+        try:
+            harness.gh.stop()
+        except AttributeError:
+            pass
+        try:
+            harness.stop()
+        except Exception:
+            pass
+        try:
+            harness2.stop()
         except Exception:
             pass
 

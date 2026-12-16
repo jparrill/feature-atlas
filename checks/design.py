@@ -39,7 +39,7 @@ def rect(el) -> tuple:
 def main() -> int:
     scenario = sys.argv[1] if len(sys.argv) > 1 else "release"
     if scenario not in ("release", "scope", "pull-requests", "progress",
-                        "refresh"):
+                        "refresh", "mvp"):
         raise AssertionError(f"unknown scenario {scenario}")
     return run(scenario)
 
@@ -57,7 +57,8 @@ def run(scenario: str) -> int:
         wait.until(EC.visibility_of_element_located((By.ID, "new-project"))).click()
         wait.until(EC.visibility_of_element_located((By.ID, "project-form")))
 
-        if scenario in ("scope", "pull-requests", "progress", "refresh"):
+        if scenario in ("scope", "pull-requests", "progress", "refresh",
+                        "mvp"):
             # create a project so the map and the expand-scope form render
             driver.find_element(By.ID, "f-name").send_keys("OCP 4.19")
             driver.execute_script(

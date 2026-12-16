@@ -147,6 +147,53 @@ main { max-width: 60rem; margin: 1.5rem auto; padding: 0 1.25rem; }
 #progress-review { color: var(--warn); font-size: 0.9rem; margin: 0 0 0.5rem; font-weight: 600; }
 #progress-explanation { color: var(--muted); font-size: 0.85rem; margin: 0; }
 
+/* --- Delivery badges (per element, distinguishable without color) --- */
+.node .delivery {
+  font-size: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 0.35rem;
+  margin-left: 0.3rem;
+  white-space: nowrap;
+}
+.node .delivery-delivered { border-color: #198038; color: #198038; }
+.node .delivery-pending_jira { border-color: var(--muted); color: var(--muted); }
+.node .delivery-pending_pr,
+.node .delivery-backport_pending,
+.node .delivery-branch_incompatible { border-color: var(--warn); color: var(--warn); }
+.node .delivery-without_pr { border-color: #198038; color: #198038; }
+.node .delivery-unverifiable { border-color: #8250df; color: #8250df; font-style: italic; }
+
+/* --- Attention / filters --- */
+#attention {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 1rem 1.25rem;
+  margin: 0 0 1rem;
+}
+#attention h3 { margin: 0 0 0.5rem; font-size: 1.1rem; }
+.attention-filter { margin: 0.25rem 0; }
+.attention-filter summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--ink);
+}
+.attention-filter summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.attention-list {
+  list-style: none;
+  margin: 0.4rem 0 0.6rem;
+  padding: 0 0 0 1rem;
+  border-left: 2px solid var(--line);
+}
+.attention-list li { margin: 0.25rem 0; font-size: 0.9rem; }
+.attention-list .key { font-weight: 700; }
+.attention-list .attention-reason { color: var(--warn); margin-left: 0.5rem; }
+.attention-list .attention-context {
+  color: var(--muted); font-size: 0.8rem; margin-left: 0.5rem;
+}
+
 #expand-scope {
   background: var(--panel);
   border: 1px solid var(--line);

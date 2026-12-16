@@ -51,6 +51,22 @@
     unknown: "objetivo no verificable"
   };
 
+  var DELIVERY_LABELS = {
+    delivered: "entregada",
+    pending_jira: "pendiente de Jira",
+    pending_pr: "entrega pendiente",
+    branch_incompatible: "rama incompatible",
+    backport_pending: "backport pendiente",
+    without_pr: "terminada (sin PR)",
+    unverifiable: "no verificable"
+  };
+
+  var FILTER_LABELS = {
+    missing_targets: "Objetivos ausentes",
+    blocked: "Bloqueados",
+    unmerged_prs: "PRs sin fusionar"
+  };
+
   var IND_STATE_LABELS = {
     ok: "calculable",
     no_tasks: "Sin tareas computables"
@@ -117,6 +133,53 @@
     $("#progress-explanation").textContent = prog.global.explanation || "";
   }
 
+  function renderAttention(data) {
+    var section = $("#attention");
+    if (!section) return;
+    var att = data.attention;
+    if (!att) { section.hidden = true; return; }
+    section.hidden = false;
+    // One row per filter: label + count + the results with context.
+    var container = $("#attention-filters");
+    container.textContent = "";
+    Object.keys(FILTER_LABELS).forEach(function (name) {
+      var rows = att[name] || [];
+      var detail = document.createElement("details");
+      detail.className = "attention-filter";
+      detail.dataset.filter = name;
+      var summary = document.createElement("summary");
+      summary.textContent = FILTER_LABELS[name] + " (" + rows.length + ")";
+      detail.appendChild(summary);
+      if (rows.length) {
+        var ul = document.createElement("ul");
+        ul.className = "attention-list";
+        rows.forEach(function (r) {
+          var li = document.createElement("li");
+          li.dataset.key = r.key;
+          var ctx = (r.context || []).join(" › ");
+          var label = "";
+          if (name === "unmerged_prs" && r.pr) {
+            label = r.pr.repo + "#" + r.pr.number + " (" +
+              (r.pr.state === "draft" ? "borrador"
+               : r.pr.state === "open" ? "abierto"
+               : r.pr.state === "closed" ? "cerrado sin fusionar"
+               : r.pr.state) + ")";
+          }
+          li.innerHTML =
+            '<a class="key" href="' + esc((r.pr && r.pr.url) ||
+              "https://jira.svc.redhat.com/browse/" + r.key) +
+              '" target="_blank" rel="noopener">' +
+              esc(label || r.key) + "</a>" +
+            '<span class="attention-reason">' + esc(r.reason || "") + "</span>" +
+            (ctx ? '<span class="attention-context">' + esc(ctx) + "</span>" : "");
+          ul.appendChild(li);
+        });
+        detail.appendChild(ul);
+      }
+      container.appendChild(detail);
+    });
+  }
+
   function targetsLabel(t) {
     if (!t) return "";
     var label = TARGET_LABELS[t.state] || t.state;
@@ -147,6 +210,15 @@
     if (tl) html += '<span class="targets">' + esc(tl) + "</span>";
     if (kind) html += '<span class="kind">' + esc(kind) + "</span>";
     if (node.manual) html += '<span class="manual-tag">manual</span>';
+    if (window.__delivery && window.__delivery[node.key]) {
+      var dv = window.__delivery[node.key];
+      html += '<span class="delivery delivery-' + esc(dv.state) +
+        '" data-delivery="' + esc(dv.state) + '" title="' +
+        esc(dv.reasons && dv.reasons.length
+            ? dv.reasons.map(function (r) { return r.reason; }).join("; ")
+            : "") + '">' +
+        esc(DELIVERY_LABELS[dv.state] || dv.state) + "</span>";
+    }
     (node.blockers || []).forEach(function (b) {
       html += '<span class="blocker">bloqueado por <a href="' + esc(b.url || "") +
         '" target="_blank" rel="noopener">' + esc(b.key) + "</a> (" +
@@ -281,6 +353,8 @@
     }
 
     renderProgress(data);
+    window.__delivery = data.delivery || null;
+    renderAttention(data);
 
     if (data.sync.state === "syncing") {
       state.textContent = "Sincronización en curso…";

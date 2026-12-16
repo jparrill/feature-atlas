@@ -254,6 +254,84 @@ para el servicio. Los PRs de repositorios no autorizados no se consultan ni se
 muestran. Esta limitación es visible: si la cobertura de la búsqueda es
 parcial, el estado resultante es «no verificable», no «ausencia confirmada».
 
+## Entrega por elemento
+
+Además del avance Jira (un porcentaje que depende exclusivamente de Jira), el
+portal muestra una **condición de entrega** **por elemento**, independiente del
+avance y sin introducir un segundo porcentaje global de entrega.
+
+La entrega de una historia o tarea que requiere desarrollo exige **ambas**
+condiciones:
+
+1. El estado Jira es su estado de finalización (`Closed` para historias y
+   tareas; `Done` o `Verified` para los bugs OCPBUGS, con su propio
+   workflow).
+2. Todos los PRs necesarios para la release están fusionados en destinos
+   válidos para ella.
+
+### Estados de entrega
+
+| Estado | Significado |
+|---|---|
+| **entregada** | Jira completado y todos los PRs necesarios fusionados en destinos válidos. |
+| **terminada (sin PR)** | Tarea completada en Jira que legítimamente no requiere PR (consulta completa sin PRs). No se exige ninguna marca manual. |
+| **pendiente de Jira** | Los PRs necesarios están fusionados pero el estado Jira todavía no es de finalización. |
+| **entrega pendiente** | Jira completado pero algún PR necesario sigue abierto, en borrador o cerrado sin fusionar; se identifica el PR concreto. |
+| **backport pendiente** | Falta fusionar un PR necesario en la rama de release correspondiente. |
+| **rama incompatible** | La fusión solo se produjo en una rama que no corresponde a la release objetivo. |
+| **no verificable** | No hay evidencia suficiente para acreditar la entrega: no se puede determinar la necesidad de un PR, la legitimidad de una tarea sin PR, o la correspondencia release-rama. El estado Jira permanece visible. |
+
+### Qué convierte en «no verificable»
+
+- **Una referencia textual por sí sola no convierte un PR en obligatorio.**
+  La asociación (textual o por enlace explícito) es evidencia de una
+  relación, no una decisión de necesidad.
+- **Una consulta vacía o fallida no demuestra que una tarea no necesita
+  PR.** Solo una consulta completa y con cobertura suficiente que no
+  encuentre PRs acredita que el trabajo es legítimamente sin PR.
+- **Sin evidencia de correspondencia release-rama** no se establece un
+  destino válido: una fusión en un destino no contrastado no acredita
+  entrega.
+
+Estas reglas (necesidad de PR, tareas sin PR y correspondencia release-rama)
+están **respaldadas por la revisión del dominio** y permanecen
+**provisionales, sujetas a revisión humana** donde falte evidencia (decisiones
+diferidas D-04, D-05, D-06). La aplicación solo aplica la evidencia que se le
+proporciona y reporta «no verificable» donde esa evidencia falta; nunca
+afirma una entrega sin ella.
+
+### Correspondencia release-rama (configurable)
+
+La correspondencia entre la release configurada y las ramas destino válidas
+se proporciona mediante la variable de entorno
+`FA_BRANCH_CORRESPONDENCE` (JSON: `{"repositorio": {"release": "rama"}}`).
+Mientras no se establezca, los destinos no se clasifican como válidos y la
+entrega cae en «no verificable» cuando es necesario.
+
+## Filtros de atención
+
+La vista incluye tres filtros que localizan rápidamente el trabajo que
+requiere atención. Cada resultado **conserva el contexto jerárquico**
+(iniciativa › épica › ticket) y permite volver al mapa completo: los filtros
+son vistas puras y **no modifican el alcance persistente** del proyecto.
+
+| Filtro | Devuelve |
+|---|---|
+| **Objetivos ausentes** | Solo las ausencias **comprobadas**: una consulta completa que no encontró objetivo. No incluye discrepancias, múltiples objetivos ni objetivos no verificables. |
+| **Bloqueados** | Elementos con bloqueos conocidos, incluyendo dependencias externas que los bloquean. |
+| **PRs sin fusionar** | PRs en **borrador**, **abiertos** y **cerrados sin fusionar**, cada uno con su estado concreto y el ticket asociado. |
+
+La falta de evidencia **no** se presenta como un bloqueo o ausencia
+confirmados.
+
+## Motivos de atención
+
+El resultado explica, cuando corresponde, los motivos disponibles de
+atención: dependencia externa bloqueante, discrepancia de release, cambios
+solicitados, revisión pendiente, CI fallida o pendiente, conflictos de
+fusión, backports pendientes, ramas incompatibles y datos antiguos (frescura
+de la fuente). Los motivos se muestran junto al elemento o PR afectado.
+
 ## Avance Jira
 
 El portal calcula un indicador de **avance** que depende exclusivamente del

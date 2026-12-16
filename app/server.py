@@ -20,7 +20,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from app import github, jira, pr as prmod, progress, release, scope
+from app import attention, delivery, github, jira, pr as prmod, progress, release, scope
 from app.storage import Storage
 
 log = logging.getLogger("feature-atlas")
@@ -97,11 +97,14 @@ def build_project_data(release_row: dict | None, items: list[dict],
                        map_data: dict | None = None, counts: dict | None = None,
                        pr_counts: dict | None = None,
                        progress_data: dict | None = None,
-                       sync_states: dict | None = None) -> dict:
+                       sync_states: dict | None = None,
+                       delivery_data: dict | None = None,
+                       attention_data: dict | None = None) -> dict:
     if release_row is None:
         return {"release": None, "header": None, "items": [],
                 "map": None, "counts": None, "pr_counts": None,
                 "progress": None,
+                "delivery": None, "attention": None,
                 "sync": {"state": "idle"}}
     header = release.project_header(release_row, today=today_str())
     if sync_states is not None:
@@ -128,6 +131,8 @@ def build_project_data(release_row: dict | None, items: list[dict],
         "counts": counts,
         "pr_counts": pr_counts,
         "progress": progress_data,
+        "delivery": delivery_data,
+        "attention": attention_data,
         "sync": sync_block,
     }
 
@@ -215,6 +220,81 @@ def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
     return enriched, associations, coverage
 
 
+def _release_tag(release_row: dict) -> str:
+    """The release tag compared against PR base branches and Jira targets.
+
+    The configured release is a free-form name (e.g. ``"OCP 4.19"``); the
+    correspondence evidence is keyed by the version tag (``"4.19"``). The
+    tag is the last whitespace-separated token when it looks like a
+    version, otherwise the whole name.
+    """
+    name = (release_row.get("name") or "").strip()
+    tokens = name.split()
+    if tokens and tokens[-1].replace(".", "").isdigit():
+        return tokens[-1]
+    return name
+
+
+def _correspondence() -> dict:
+    """Release-branch correspondence evidence, configurable.
+
+    Decisions §5.4 / D-06: the correspondence between the configured
+    release and the valid destination branches is a domain fact that must
+    be established per repository before a destination can be classified.
+    It is supplied by the ``FA_BRANCH_CORRESPONDENCE`` environment variable
+    (JSON: ``{"repo": {"release": "base_ref"}}``) and is provisional until
+    the domain review approves it. When absent, no destination is
+    established and delivery falls back to ``unverifiable`` where needed.
+    """
+    raw = os.environ.get("FA_BRANCH_CORRESPONDENCE")
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _assemble_project(rel: dict, storage: Storage, release_id: int) -> dict:
+    """Build the full project payload from the persisted last-valid state.
+
+    Shared by the refresh path and the serve path: the Jira graph and the PR
+    snapshot are each read from storage as of their own last successful
+    source query, and the progress, delivery and attention blocks are
+    computed from them.
+    """
+    manual = storage.manual_refs(release_id)
+    sc = scope.compute_scope(
+        storage.load_graph(release_id),
+        roots=[r["key"] for r in rel["references"]],
+        manual=[m["key"] for m in manual])
+    map_data = scope.build_map(storage.load_graph(release_id), sc,
+                               rel["name"])
+    counts = scope.scope_counts(map_data)
+    prog = progress.compute_progress(storage.load_graph(release_id), sc)
+    prs_payload = storage.load_prs(release_id)
+    if prs_payload is None:
+        prs, associations, coverage = {}, {}, {}
+    else:
+        prs = prs_payload.get("prs", {})
+        associations = prs_payload.get("associations", {})
+        coverage = prs_payload.get("coverage", {})
+    map_data = prmod.attach_prs(map_data, prs, associations, coverage)
+    pr_counts = prmod.pr_counts(map_data)
+    graph = storage.load_graph(release_id)
+    delivery_data = delivery.compute_delivery(
+        graph, associations, prs, coverage,
+        _release_tag(rel), _correspondence(), sc)
+    attention_data = {name: fn(map_data) for name, fn in attention.FILTERS.items()}
+    return build_project_data(rel, storage.sync_items(release_id),
+                              map_data, counts, pr_counts, prog,
+                              sync_states=source_states_view(storage,
+                                                             release_id),
+                              delivery_data=delivery_data,
+                              attention_data=attention_data)
+
+
 def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
                 release_id: int,
                 gh_client: github.GithubClient | None = None) -> dict:
@@ -291,30 +371,13 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
                                       complete=True)
 
     # --- Assemble the response from persisted (last valid) state --------
+    graph = storage.load_graph(release_id)
     if graph is None:
         return build_project_data(rel, storage.sync_items(release_id),
                                   None, None,
                                   sync_states=source_states_view(storage,
                                                                  release_id))
-    sc = scope.compute_scope(graph,
-                             roots=[r["key"] for r in rel["references"]],
-                             manual=[m["key"] for m in manual])
-    map_data = scope.build_map(graph, sc, rel["name"])
-    counts = scope.scope_counts(map_data)
-    prog = progress.compute_progress(graph, sc)
-    prs_payload = storage.load_prs(release_id)
-    if prs_payload is None:
-        prs, associations, coverage = {}, {}, {}
-    else:
-        prs = prs_payload.get("prs", {})
-        associations = prs_payload.get("associations", {})
-        coverage = prs_payload.get("coverage", {})
-    map_data = prmod.attach_prs(map_data, prs, associations, coverage)
-    pr_counts = prmod.pr_counts(map_data)
-    return build_project_data(rel, storage.sync_items(release_id),
-                              map_data, counts, pr_counts, prog,
-                              sync_states=source_states_view(storage,
-                                                             release_id))
+    return _assemble_project(rel, storage, release_id)
 
 
 def _configured_sources() -> list[str]:
@@ -480,26 +543,7 @@ def _serve_project(storage: Storage, release_id: int) -> dict:
                                   None, None,
                                   sync_states=source_states_view(storage,
                                                                  release_id))
-    manual = storage.manual_refs(release_id)
-    sc = scope.compute_scope(graph,
-                             roots=[r["key"] for r in rel["references"]],
-                             manual=[m["key"] for m in manual])
-    map_data = scope.build_map(graph, sc, rel["name"])
-    counts = scope.scope_counts(map_data)
-    prog = progress.compute_progress(graph, sc)
-    prs_payload = storage.load_prs(release_id)
-    if prs_payload is None:
-        prs, associations, coverage = {}, {}, {}
-    else:
-        prs = prs_payload.get("prs", {})
-        associations = prs_payload.get("associations", {})
-        coverage = prs_payload.get("coverage", {})
-    map_data = prmod.attach_prs(map_data, prs, associations, coverage)
-    pr_counts = prmod.pr_counts(map_data)
-    return build_project_data(rel, storage.sync_items(release_id),
-                              map_data, counts, pr_counts, prog,
-                              sync_states=source_states_view(storage,
-                                                             release_id))
+    return _assemble_project(rel, storage, release_id)
 
 
 PAGE = """<!doctype html>
@@ -575,6 +619,10 @@ PAGE = """<!doctype html>
         <p id="progress-own"></p>
         <p id="progress-review" role="alert" hidden></p>
         <p id="progress-explanation"></p>
+      </section>
+      <section id="attention" aria-labelledby="attention-title" hidden>
+        <h3 id="attention-title">Trabajo que requiere atención</h3>
+        <div id="attention-filters"></div>
       </section>
       <ul id="initiatives" class="initiatives"></ul>
       <button id="retry-sync" type="button" class="btn" hidden>Reintentar consulta</button>

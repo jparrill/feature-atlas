@@ -1,5 +1,6 @@
 """TQ-0009: python3 -m unittest checks.test_playwright_release"""
 
+import os
 import threading
 import unittest
 from unittest import mock
@@ -8,9 +9,43 @@ from playwright.sync_api import expect, sync_playwright
 
 from app.jira import JiraClient
 from checks._harness import AppHarness
+from tests.mock_github import MockGithub
 
 
 class ReleaseFormTest(unittest.TestCase):
+    def test_shared_pr_is_visible_on_both_paths_but_counts_once(self):
+        github = MockGithub()
+        self.addCleanup(github.stop)
+        with mock.patch.dict(os.environ, GITHUB_API_URL=github.base_url,
+                             GITHUB_REPOS="openshift/hypershift", GITHUB_TOKEN="fixture"):
+            app = AppHarness()
+        self.addCleanup(app.stop)
+        app.jira.issues.update({
+            "CNTRLPLANE-5197": {"parent": "OCPSTRAT-4135", "type": "Epic", "summary": "Development",
+                                "status": "New", "target_versions": ["openshift-5.2"]},
+            "CNTRLPLANE-5200": {"parent": "CNTRLPLANE-5197", "type": "Story",
+                                "summary": "Implementation", "status": "In Progress"},
+            "CNTRLPLANE-5276": {"parent": "CNTRLPLANE-5197", "type": "Task", "summary": "Validation",
+                                "status": "Closed", "dev_links": [{"repo": "openshift/hypershift", "number": 10612}]},
+        })
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(viewport={"width": 320, "height": 750})
+            page.request.post(app.base + "/api/releases", form={
+                "name": "OCP-5.2", "branch_cut": "2027-03-31", "references": "OCPSTRAT-4135"})
+            page.goto(app.url + "#OCPSTRAT-4135")
+            epic = page.locator('[data-key="CNTRLPLANE-5197"] > .issue-row')
+            expect(epic).to_contain_text("matching target: openshift-5.2")
+            expect(epic).to_contain_text("2 PRs")  # Shared PR and its separate backport.
+            for key in ("CNTRLPLANE-5200", "CNTRLPLANE-5276"):
+                row = page.locator(f'[data-key="{key}"] [data-pr="openshift/hypershift#10612"]')
+                expect(row).to_be_visible()
+                expect(row).to_contain_text("Shared: CNTRLPLANE-5200, CNTRLPLANE-5276")
+                expect(row).to_contain_text("@dev1")
+            expect(page.locator('[data-pr="openshift/hypershift#10613"]')).to_have_count(1)
+            self.assertFalse(page.evaluate("document.documentElement.scrollWidth > innerWidth"))
+            browser.close()
+
     def test_release_sections_open_the_full_tree_and_support_deep_links(self):
         app = AppHarness()
         self.addCleanup(app.stop)

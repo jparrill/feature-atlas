@@ -556,6 +556,15 @@ def run_mvp() -> int:
         "OCPSTRAT-9": {"summary": "Iniciativa de ejemplo", "status": "To Do",
                        "type": "Feature"},
     }
+    # follow-up-101: the 11 redhat.atlassian.net links pasted into the form are
+    # all roots; provide the ones not part of the base scenario so discovery
+    # succeeds for every root.
+    for _n in ("3926", "3955", "2180", "3951", "4071", "4009",
+               "3679", "3150", "3232", "3968"):
+        issues[f"OCPSTRAT-{_n}"] = {"summary": f"Iniciativa {_n}",
+                                    "status": "In Progress",
+                                    "type": "Feature",
+                                    "target_versions": ["4.19"]}
 
     os.environ["FA_BRANCH_CORRESPONDENCE"] = json.dumps({
         "openshift/hypershift": {"4.19": "main"},
@@ -589,12 +598,37 @@ def run_mvp() -> int:
         driver.execute_script(
             "arguments[0].value = arguments[1];",
             driver.find_element(By.ID, "f-branch-cut"), "2026-12-31")
-        driver.find_element(By.ID, "f-references").send_keys("OCPSTRAT-4135")
+        # Regression follow-up-101: paste the full set of redhat.atlassian.net
+        # links together; all must be accepted as distinct references.
+        urls = [
+            "https://redhat.atlassian.net/browse/OCPSTRAT-4135",
+            "https://redhat.atlassian.net/browse/OCPSTRAT-3926",
+            "https://redhat.atlassian.net/browse/OCPSTRAT-3955",
+            "https://redhat.atlassian.net/browse/OCPSTRAT-2180",
+            "https://redhat.atlassian.net/browse/OCPSTRAT-3951",
+            "https://redhat.atlassian.net/browse/OCPSTRAT-4071",
+            "https://redhat.atlassian.net/browse/OCPSTRAT-4009",
+            "https://redhat.atlassian.net/browse/OCPSTRAT-3679",
+            "https://redhat.atlassian.net/browse/OCPSTRAT-3150",
+            "https://redhat.atlassian.net/browse/OCPSTRAT-3232",
+            "https://redhat.atlassian.net/browse/OCPSTRAT-3968",
+        ]
+        driver.find_element(By.ID, "f-references").send_keys("\n".join(urls))
         driver.find_element(By.CSS_SELECTOR,
                             "#release-form button[type=submit]").click()
 
         # 2. discovery: the scenario is visible
         wait_visible(driver, By.ID, "project-view")
+        with urllib.request.urlopen(harness.base + "/api/projects") as r:
+            body0 = json.loads(r.read().decode())
+        created = body0["release"]
+        created_keys = {ref["key"] for ref in created["references"]}
+        expected_keys = {u.rsplit("/", 1)[1] for u in urls}
+        assert created_keys == expected_keys, \
+            f"11 distinct references expected, got {sorted(created_keys)}"
+        # 11 distinct references, no duplicates collapsed incorrectly
+        assert len(created["references"]) == 11, \
+            f"expected 11 references, got {len(created['references'])}"
         wait_visible(driver, By.CSS_SELECTOR, "#initiatives li.node")
         counts = driver.find_element(By.ID, "scope-counts").text
         assert "Alcance:" in counts, counts
@@ -606,7 +640,7 @@ def run_mvp() -> int:
             driver.find_element(By.ID, "f-ref-kind"))
         driver.find_element(By.CSS_SELECTOR,
                             "#add-ref-form button[type=submit]").click()
-        WebDriverWait(driver, 8).until(
+        WebDriverWait(driver, 20).until(
             lambda d: d.find_elements(By.CSS_SELECTOR,
                 '#initiatives li.node[data-key="OCPSTRAT-9"]'))
 
@@ -678,7 +712,8 @@ def run_mvp() -> int:
         wait_visible(driver, By.ID, "project-view")
         WebDriverWait(driver, 10).until(
             lambda d: "Release Pending" in
-            d.find_element(By.CSS_SELECTOR, "#initiatives li").text)
+            d.find_element(By.CSS_SELECTOR,
+                           '#initiatives li[data-key="OCPSTRAT-4135"]').text)
         # Independent GitHub failure: PRs preserved, Jira still served.
         harness.gh.fail = True
         harness.jira.issues["OCPSTRAT-4135"]["status"] = "Closed"

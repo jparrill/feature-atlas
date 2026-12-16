@@ -10,7 +10,7 @@ import datetime as _dt
 import re
 from urllib.parse import urlparse
 
-JIRA_HOSTS = ("jira.svc.redhat.com",)
+JIRA_HOSTS = ("jira.svc.redhat.com", "redhat.atlassian.net")
 
 _KEY_RE = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
 

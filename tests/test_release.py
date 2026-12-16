@@ -32,6 +32,17 @@ class TestNormalizeReference(unittest.TestCase):
         self.assertIsNone(key)
         self.assertIn("Fuente no admitida", err)
 
+    def test_redhat_atlassian_urls_accepted(self):
+        # regression for follow-up-101: redhat.atlassian.net Jira links must pass
+        keys = ["4135", "3926", "3955", "2180", "3951", "4071",
+                "4009", "3679", "3150", "3232", "3968"]
+        for num in keys:
+            url = f"https://redhat.atlassian.net/browse/OCPSTRAT-{num}"
+            key, canonical = release.normalize_reference(url)
+            self.assertEqual(key, f"OCPSTRAT-{num}")
+            self.assertEqual(canonical,
+                             f"https://jira.svc.redhat.com/browse/OCPSTRAT-{num}")
+
     def test_malformed_key_rejected(self):
         key, err = release.normalize_reference("OCPSTRAT-")
         self.assertIsNone(key)

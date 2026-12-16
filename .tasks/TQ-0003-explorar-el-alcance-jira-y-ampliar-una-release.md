@@ -1,7 +1,7 @@
 ---
 id: TQ-0003
 title: Explorar el alcance Jira y ampliar una release existente
-status: todo
+status: done
 priority: normal
 assignee: coder
 labels:
@@ -9,7 +9,7 @@ labels:
 depends_on:
   - TQ-0002
 created: 2026-12-15T23:30:49+01:00
-updated: 2026-12-15T23:30:49+01:00
+updated: 2026-12-16T02:12:23+01:00
 ---
 
 ## Feature purpose
@@ -42,3 +42,21 @@ Extender el descubrimiento inicial hasta obtener la jerarquía Jira, las relacio
 - e2e: `["python3","-m","checks.browser","scope"]`
 - functional: `["python3","-m","checks.functional","scope"]`
 - design: `["python3","-m","checks.design","scope"]`
+
+---
+
+## Notes
+
+- 2026-12-16T02:09:02+01:00 — todo attempt 1:
+  context deadline exceeded
+- 2026-12-16T02:12:23+01:00 — Verified commit eba62985c7c9d3df109a0874b397254a85c03eca
+  Resumed from the recovered implementation; no edits were required. Verified all approved gates offline: python3 -m unittest tests.test_scope (18 OK), tests.test_jira_http (7 OK), make build (build OK), python3 -m checks.deploy (deploy OK), checks.browser scope (browser OK), checks.functional scope (functional OK), checks.design scope (design OK). The existing app implements Jira scope discovery (hierarchy from OCPSTRAT-4135 including CNTRLPLANE-5197 and the six reference tasks, related links like OSDOCS-24798 excluded from totals, external blockers with direction/state/reason, manual additions of initiatives/epics/bugs/related tickets with discovery per addition, shared identities and manual memberships independent of discovery, expandable/collapsible map with canonical links, epics goal states including unverifiable, release not mutated by Jira updates, and offline verifications of maps and public counts). Makefile has working .PHONY build and test targets and user documentation covers navigation, scope extension, excluded relations, and release discrepancies.
+
+  unit: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/jira-scope-map/2/checks-1/unit.log)
+  integration: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/jira-scope-map/2/checks-1/integration.log)
+  build: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/jira-scope-map/2/checks-1/build.log)
+  deploy: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/jira-scope-map/2/checks-1/deploy.log)
+  e2e: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/jira-scope-map/2/checks-1/e2e.log)
+  functional: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/jira-scope-map/2/checks-1/functional.log)
+  design: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/jira-scope-map/2/checks-1/design.log)
+  makefile: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/jira-scope-map/2/checks-1/makefile.log)

@@ -47,7 +47,14 @@ def wait_visible(driver, by, value, timeout=10):
 
 def main() -> int:
     scenario = sys.argv[1] if len(sys.argv) > 1 else "release"
-    assert scenario == "release", f"unknown scenario {scenario}"
+    if scenario == "scope":
+        return run_scope()
+    if scenario == "release":
+        return run_release()
+    raise AssertionError(f"unknown scenario {scenario}")
+
+
+def run_release() -> int:
 
     harness = AppHarness()
     driver = make_driver()
@@ -137,6 +144,104 @@ def main() -> int:
             pass
         try:
             harness2.stop()
+        except Exception:
+            pass
+
+
+def run_scope() -> int:
+    """E2E scope scenario: create a release, verify the expandable map renders
+    the discovered hierarchy, expand/contract a branch, and expand the scope by
+    adding a related initiative. Uses a mock Jira with a real hierarchy.
+    """
+    import os
+    from tests.mock_jira import MockJira
+    from app import jira as jmod
+    from app import server as _srv
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.support import expected_conditions as EC
+
+    issues = {
+        "OCPSTRAT-4135": {
+            "summary": "Deterministic LB IP, Day 1", "status": "In Progress",
+            "type": "Feature",
+            "links": [
+                {"key": "OSDOCS-24798", "name": "is documented by", "outgoing": False},
+            ],
+        },
+        "CNTRLPLANE-5197": {"summary": "Dev epic", "status": "In Progress",
+                            "type": "Epic", "parent": "OCPSTRAT-4135"},
+        "CNTRLPLANE-5198": {"summary": "s1", "status": "Closed",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5276": {"summary": "t", "status": "In Progress",
+                            "type": "Task", "parent": "CNTRLPLANE-5197"},
+        "OSDOCS-24798": {"summary": "Docs", "status": "New", "type": "Epic"},
+        "OCPSTRAT-9": {"summary": "Iniciativa de ejemplo", "status": "To Do",
+                       "type": "Feature"},
+    }
+
+    harness = AppHarness()
+    harness.jira.stop()
+    harness.jira = MockJira(issues)
+    os.environ["JIRA_BASE_URL"] = harness.jira.base_url
+    client = jmod.JiraClient(base_url=harness.jira.base_url,
+                             user="gate-reader", token="gate-token-do-not-log")
+    harness.httpd.jira_client = client
+    _srv.FeatureAtlasHandler.jira_client = client
+    driver = make_driver()
+    try:
+        wait_for(harness.url)
+        driver.get(harness.url)
+        wait = WebDriverWait(driver, 10)
+
+        # open form, fill, submit
+        wait.until(EC.visibility_of_element_located((By.ID, "new-project"))).click()
+        wait.until(EC.visibility_of_element_located((By.ID, "project-form")))
+        driver.find_element(By.ID, "f-name").send_keys("OCP 4.19")
+        driver.execute_script(
+            "arguments[0].value = arguments[1];",
+            driver.find_element(By.ID, "f-branch-cut"), "2026-12-31")
+        driver.find_element(By.ID, "f-references").send_keys("OCPSTRAT-4135")
+        driver.find_element(By.CSS_SELECTOR, "#release-form button[type=submit]").click()
+
+        # map renders: initiative node with a toggle
+        wait_visible(driver, By.ID, "project-view")
+        init = wait_visible(driver, By.CSS_SELECTOR, "#initiatives li.node")
+        assert "OCPSTRAT-4135" in init.text
+        # counts line visible
+        counts = driver.find_element(By.ID, "scope-counts").text
+        assert "Alcance:" in counts, counts
+
+        # expand the initiative: toggle reveals the epic child
+        toggle = init.find_element(By.CSS_SELECTOR, "[data-toggle]")
+        toggle.click()
+        WebDriverWait(driver, 5).until(
+            lambda d: d.find_elements(By.CSS_SELECTOR,
+                                      "#initiatives li.node .subtree li.node"))
+        nodes = driver.find_elements(By.CSS_SELECTOR, "#initiatives li.node")
+        keys = [n.get_attribute("data-key") for n in nodes]
+        assert "CNTRLPLANE-5197" in keys, keys
+
+        # contract again
+        toggle.click()
+
+        # expand the scope: add a related initiative via the form
+        driver.find_element(By.ID, "f-ref").send_keys("OCPSTRAT-9")
+        driver.execute_script(
+            "arguments[0].value='initiative';",
+            driver.find_element(By.ID, "f-ref-kind"))
+        driver.find_element(By.CSS_SELECTOR, "#add-ref-form button[type=submit]").click()
+        WebDriverWait(driver, 8).until(
+            lambda d: "OCPSTRAT-9" in
+            " ".join(n.get_attribute("data-key") or ""
+                     for n in d.find_elements(By.CSS_SELECTOR,
+                                              "#initiatives li.node")))
+
+        print("browser OK")
+        return 0
+    finally:
+        driver.quit()
+        try:
+            harness.stop()
         except Exception:
             pass
 

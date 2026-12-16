@@ -60,6 +60,98 @@ class JiraClient:
             "url": data.get("self") or f"{self.base_url}/browse/{key}",
         }
 
+    def fetch_full(self, key: str) -> dict:
+        """Fetch a full issue for scope discovery.
+
+        Returns the internal issue shape used by :mod:`app.scope`:
+        ``{key,title,status,type,url,parent,links,target_versions}``.
+        ``parent`` is the formal hierarchy parent key (``fields.parent.key``);
+        ``links`` carries the explicit issue links with their relation name
+        and direction; ``target_versions`` is the release-target field (or
+        None when absent from the response, which scope treats as
+        unverifiable rather than empty).
+
+        Raises JiraError with a user-safe message on any failure.
+        """
+        if not self.base_url:
+            raise JiraError("Jira no está configurado (JIRA_BASE_URL ausente)")
+        url = f"{self.base_url}/rest/api/2/issue/{urllib.parse.quote(key)}"
+        req = urllib.request.Request(url)
+        if self.user and self.token:
+            import base64
+            raw = f"{self.user}:{self.token}".encode()
+            req.add_header("Authorization", "Basic " + base64.b64encode(raw).decode())
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise JiraError(f"Jira respondió {exc.code} para {key}") from exc
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise JiraError(f"No se pudo conectar con Jira: {type(exc).__name__}") from exc
+        fields = data.get("fields", {})
+        status = (fields.get("status") or {}).get("name") or "Desconocido"
+        issue_type = (fields.get("issuetype") or {}).get("name")
+        parent = (fields.get("parent") or {}).get("key")
+        links = []
+        for ln in fields.get("issuelinks") or []:
+            # When the link is outgoing, the other issue is outwardIssue;
+            # when incoming, it is inwardIssue.
+            other = (ln.get("outwardIssue") if ln.get("outgoing")
+                     else ln.get("inwardIssue"))
+            if not other:
+                continue
+            links.append({
+                "key": other.get("key"),
+                "name": (ln.get("type") or {}).get("name"),
+                "outgoing": bool(ln.get("outgoing", True)),
+            })
+        # Target release field (customfield_10855 "Target Version", array).
+        # Absent from the response => unverifiable, not an empty list.
+        tv = fields.get("customfield_10855")
+        target_versions = None
+        if isinstance(tv, list):
+            target_versions = [
+                v.get("name") for v in tv
+                if isinstance(v, dict) and v.get("name")
+            ] or []
+        return {
+            "key": data.get("key", key),
+            "title": fields.get("summary") or "",
+            "status": status,
+            "type": issue_type,
+            "url": data.get("self") or f"{self.base_url}/browse/{key}",
+            "parent": parent,
+            "links": links,
+            "target_versions": target_versions,
+        }
+
+    def list_children(self, key: str) -> list[str]:
+        """Return the keys of the formal hierarchy children of ``key``.
+
+        Uses the Jira search API (``parent = KEY``). A failed or incomplete
+        query returns an empty list but raises JiraError is NOT used: the
+        caller treats an empty result as "no children found in this query";
+        coverage limits are the caller's concern (see scope discovery).
+        """
+        if not self.base_url:
+            raise JiraError("Jira no está configurado (JIRA_BASE_URL ausente)")
+        url = (f"{self.base_url}/rest/api/2/search?jql="
+               + urllib.parse.quote(f'parent = "{key}"')
+               + "&fields=key&maxResults=200")
+        req = urllib.request.Request(url)
+        if self.user and self.token:
+            import base64
+            raw = f"{self.user}:{self.token}".encode()
+            req.add_header("Authorization", "Basic " + base64.b64encode(raw).decode())
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise JiraError(f"Jira respondió {exc.code} al buscar hijos de {key}") from exc
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise JiraError(f"No se pudo conectar con Jira: {type(exc).__name__}") from exc
+        return [i.get("key") for i in data.get("issues", []) if i.get("key")]
+
     def fetch_references(self, keys: list[str]) -> list[dict]:
         """Fetch all references; per-key failures are recorded, not fatal."""
         results = []

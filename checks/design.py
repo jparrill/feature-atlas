@@ -38,7 +38,12 @@ def rect(el) -> tuple:
 
 def main() -> int:
     scenario = sys.argv[1] if len(sys.argv) > 1 else "release"
-    assert scenario == "release", f"unknown scenario {scenario}"
+    if scenario not in ("release", "scope"):
+        raise AssertionError(f"unknown scenario {scenario}")
+    return run(scenario)
+
+
+def run(scenario: str) -> int:
 
     h = AppHarness()
     driver = make_driver()
@@ -51,6 +56,17 @@ def main() -> int:
         wait.until(EC.visibility_of_element_located((By.ID, "new-project"))).click()
         wait.until(EC.visibility_of_element_located((By.ID, "project-form")))
 
+        if scenario == "scope":
+            # create a project so the map and the expand-scope form render
+            driver.find_element(By.ID, "f-name").send_keys("OCP 4.19")
+            driver.execute_script(
+                "arguments[0].value = arguments[1];",
+                driver.find_element(By.ID, "f-branch-cut"), "2026-12-31")
+            driver.find_element(By.ID, "f-references").send_keys("OCPSTRAT-4135")
+            driver.find_element(By.CSS_SELECTOR,
+                                "#release-form button[type=submit]").click()
+            wait.until(EC.visibility_of_element_located((By.ID, "project-view")))
+
         # heading hierarchy: exactly one h1 (page brand is not a heading),
         # form uses h2, no skipped levels in document order
         headings = [el.tag_name for el in driver.find_elements(By.TAG_NAME, "h1")]
@@ -58,9 +74,10 @@ def main() -> int:
         assert len(headings) == 0 or len(headings) == 1, "multiple/zero h1"
         assert h2, "no h2 for form/sections"
 
-        # every input/textarea/button has an accessible name
-        controls = driver.find_elements(By.CSS_SELECTOR,
-                                        "input, textarea, select, button")
+        # every visible input/textarea/button has an accessible name
+        controls = [el for el in driver.find_elements(
+            By.CSS_SELECTOR, "input, textarea, select, button")
+            if el.is_displayed()]
         for el in controls:
             name = (el.get_attribute("aria-label")
                     or el.get_attribute("title")

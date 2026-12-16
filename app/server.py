@@ -19,7 +19,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from app import jira, release
+from app import jira, release, scope
 from app.storage import Storage
 
 log = logging.getLogger("feature-atlas")
@@ -44,9 +44,11 @@ def today_str() -> str:
     return datetime.date.today().isoformat()
 
 
-def build_project_data(release_row: dict | None, items: list[dict]) -> dict:
+def build_project_data(release_row: dict | None, items: list[dict],
+                       map_data: dict | None = None, counts: dict | None = None) -> dict:
     if release_row is None:
-        return {"release": None, "header": None, "items": [], "sync": {"state": "idle"}}
+        return {"release": None, "header": None, "items": [],
+                "map": None, "counts": None, "sync": {"state": "idle"}}
     header = release.project_header(release_row, today=today_str())
     errors = [i for i in items if i.get("error")]
     ok = [i for i in items if not i.get("error")]
@@ -62,9 +64,51 @@ def build_project_data(release_row: dict | None, items: list[dict]) -> dict:
         "release": release_row,
         "header": header,
         "items": items,
+        "map": map_data,
+        "counts": counts,
         "sync": {"state": state,
                  "synced_at": next((i["synced_at"] for i in items if i.get("synced_at")), None)},
     }
+
+
+def scope_keys(release_row: dict, manual: list[dict]) -> list[str]:
+    keys = [r["key"] for r in release_row["references"]]
+    for m in manual:
+        if m["key"] not in keys:
+            keys.append(m["key"])
+    return keys
+
+
+def now_iso() -> str:
+    return datetime.datetime.now(datetime.UTC).isoformat()
+
+
+def refresh_project(storage: Storage, jira_client: jira.JiraClient,
+                    release_id: int) -> dict:
+    """Run Jira discovery for the release's scope and persist the results.
+
+    Roots are the initial references plus every manual addition; manual
+    additions keep their scope even if the discovered hierarchy does not reach
+    them. Returns the project data ready to serve.
+    """
+    rel = storage.get_release(release_id)
+    manual = storage.manual_refs(release_id)
+    keys = scope_keys(rel, manual)
+    discovery = scope.discover(jira_client.fetch_full,
+                               jira_client.list_children, keys,
+                               manual=[m["key"] for m in manual])
+    items = [i for i in discovery["issues"].values()]
+    storage.save_sync_items(release_id, [
+        {"key": i["key"], "title": i.get("title"), "status": i.get("status"),
+         "url": i.get("url"), "error": i.get("error")} for i in items])
+    storage.save_graph(release_id, discovery)
+    sc = scope.compute_scope(discovery,
+                             roots=[r["key"] for r in rel["references"]],
+                             manual=[m["key"] for m in manual])
+    map_data = scope.build_map(discovery, sc, rel["name"])
+    counts = scope.scope_counts(map_data)
+    return build_project_data(rel, storage.sync_items(release_id),
+                              map_data, counts)
 
 
 PAGE = """<!doctype html>
@@ -125,10 +169,32 @@ PAGE = """<!doctype html>
       <p id="milestone-list"></p>
     </header>
     <section aria-labelledby="sync-title">
-      <h2 id="sync-title">Iniciativas</h2>
+      <h2 id="sync-title">Mapa del trabajo</h2>
       <p id="sync-state" role="status"></p>
+      <p id="scope-counts"></p>
       <ul id="initiatives" class="initiatives"></ul>
       <button id="retry-sync" type="button" class="btn" hidden>Reintentar consulta</button>
+    </section>
+    <section id="expand-scope" aria-labelledby="expand-title">
+      <h2 id="expand-title">Ampliar el alcance</h2>
+      <form id="add-ref-form" novalidate>
+        <div class="field">
+          <label for="f-ref">Referencia (clave o URL de Jira)</label>
+          <input id="f-ref" name="reference" type="text" autocomplete="off"
+                 placeholder="OCPSTRAT-9, CNTRLPLANE-5197, OCPBUGS-123…">
+          <p class="error" data-error-for="reference" role="alert" hidden></p>
+        </div>
+        <div class="field">
+          <label for="f-ref-kind">Tipo de incorporación</label>
+          <select id="f-ref-kind" name="kind">
+            <option value="initiative">Otra iniciativa (OCPSTRAT)</option>
+            <option value="epic">Épica</option>
+            <option value="bug">Bug</option>
+            <option value="related" selected>Incorporar ticket relacionado al alcance</option>
+          </select>
+        </div>
+        <button type="submit" class="btn primary">Añadir al proyecto</button>
+      </form>
     </section>
   </section>
   <section id="empty-state">
@@ -175,6 +241,9 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/retry":
             self._retry()
+            return
+        if path == "/api/add-reference":
+            self._add_reference()
             return
         self._not_found()
 
@@ -233,8 +302,23 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
 
     def _projects(self):
         rel = self.storage.latest_release()
-        items = self.storage.sync_items(rel["id"]) if rel else []
-        self._json(200, build_project_data(rel, items))
+        if rel is None:
+            self._json(200, build_project_data(None, []))
+            return
+        # Serve the last valid graph persisted by the last discovery run.
+        discovery = self.storage.load_graph(rel["id"])
+        if discovery is None:
+            self._json(200, build_project_data(
+                rel, self.storage.sync_items(rel["id"]), None, None))
+            return
+        manual = self.storage.manual_refs(rel["id"])
+        sc = scope.compute_scope(discovery,
+                                 roots=[r["key"] for r in rel["references"]],
+                                 manual=[m["key"] for m in manual])
+        map_data = scope.build_map(discovery, sc, rel["name"])
+        counts = scope.scope_counts(map_data)
+        self._json(200, build_project_data(
+            rel, self.storage.sync_items(rel["id"]), map_data, counts))
 
     def _read_form(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
@@ -254,17 +338,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             return
         # persist BEFORE discovery: survives restarts even if Jira is down
         release_id = self.storage.create_release(out["value"])
-        try:
-            items = self.jira_client.fetch_references(
-                [r["key"] for r in out["value"]["references"]])
-        except Exception as exc:  # noqa: BLE001 - discovery must never lose the config
-            log.warning("initial sync failed: %s", type(exc).__name__)
-            items = [{"key": r["key"], "title": None, "status": None, "url": None,
-                      "error": f"No se pudo conectar con Jira: {type(exc).__name__}"}
-                     for r in out["value"]["references"]]
-        self.storage.save_sync_items(release_id, items)
-        rel = self.storage.get_release(release_id)
-        self._json(201, build_project_data(rel, items))
+        self._json(201, refresh_project(self.storage, self.jira_client, release_id))
 
     def _retry(self):
         rel = self.storage.latest_release()
@@ -272,15 +346,28 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "no hay release"})
             return
         with self.sync_lock:
-            try:
-                items = self.jira_client.fetch_references(
-                    [r["key"] for r in rel["references"]])
-            except Exception as exc:  # noqa: BLE001
-                items = [{"key": r["key"], "title": None, "status": None, "url": None,
-                          "error": f"No se pudo conectar con Jira: {type(exc).__name__}"}
-                         for r in rel["references"]]
-        self.storage.save_sync_items(rel["id"], items)
-        self._json(200, build_project_data(self.storage.get_release(rel["id"]), items))
+            data = refresh_project(self.storage, self.jira_client, rel["id"])
+        self._json(200, data)
+
+    def _add_reference(self):
+        form = self._read_form()
+        raw = (form.get("reference") or "").strip()
+        kind = (form.get("kind") or "related").strip()
+        if kind not in ("initiative", "epic", "bug", "related"):
+            kind = "related"
+        key, err = release.normalize_reference(raw)
+        if key is None:
+            self._json(400, {"errors": [{"field": "reference", "message": err}]})
+            return
+        rel = self.storage.latest_release()
+        if rel is None:
+            self._json(404, {"error": "no hay release"})
+            return
+        # explicit membership decision, independent of the discovery
+        self.storage.add_manual_ref(rel["id"], key, kind)
+        with self.sync_lock:
+            data = refresh_project(self.storage, self.jira_client, rel["id"])
+        self._json(201, data)
 
     def log_message(self, fmt, *args):
         # No request data that could carry credentials goes to logs.

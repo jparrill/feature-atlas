@@ -30,6 +30,18 @@ CREATE TABLE IF NOT EXISTS sync_items (
     synced_at TEXT,
     PRIMARY KEY (release_id, key)
 );
+CREATE TABLE IF NOT EXISTS manual_refs (
+    release_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (release_id, key)
+);
+CREATE TABLE IF NOT EXISTS graph (
+    release_id INTEGER PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -90,6 +102,40 @@ class Storage:
             "SELECT key, title, status, url, error, synced_at FROM sync_items"
             " WHERE release_id = ? ORDER BY key", (release_id,)).fetchall()
         return [dict(r) for r in rows]
+
+    def add_manual_ref(self, release_id: int, key: str, kind: str):
+        """Record an explicit user addition (initiative/epic/bug/related).
+
+        Idempotent per key; the kind of the first addition wins. Manual refs
+        survive re-discovery and restarts.
+        """
+        self._conn.execute(
+            "INSERT OR IGNORE INTO manual_refs (release_id, key, kind, added_at)"
+            " VALUES (?,?,?,?)", (release_id, key, kind, _now()))
+        self._conn.commit()
+
+    def manual_refs(self, release_id: int) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT key, kind, added_at FROM manual_refs"
+            " WHERE release_id = ? ORDER BY key", (release_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def save_graph(self, release_id: int, discovery: dict):
+        """Persist the last valid discovery graph (issues + edges)."""
+        self._conn.execute(
+            "INSERT INTO graph (release_id, data, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(release_id) DO UPDATE SET"
+            " data=excluded.data, updated_at=excluded.updated_at",
+            (release_id, json.dumps(discovery), _now()))
+        self._conn.commit()
+
+    def load_graph(self, release_id: int) -> dict | None:
+        row = self._conn.execute(
+            "SELECT data FROM graph WHERE release_id = ?",
+            (release_id,)).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["data"])
 
 
 def _now() -> str:

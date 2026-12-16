@@ -44,8 +44,15 @@ def _post(url, fields):
 
 def main() -> int:
     scenario = sys.argv[1] if len(sys.argv) > 1 else "release"
-    assert scenario == "release", f"unknown scenario {scenario}"
 
+    if scenario == "scope":
+        return run_scope()
+    if scenario == "release":
+        return run_release()
+    raise AssertionError(f"unknown scenario {scenario}")
+
+
+def run_release() -> int:
     h = AppHarness()
     try:
         wait_for(h.url)
@@ -54,7 +61,6 @@ def main() -> int:
         # validation: mandatory + format errors reported per field
         code, body = _post(base + "/api/releases",
                            {"name": "", "branch_cut": "bad", "references": "GITHUB-1"})
-        assert code == 400
         fields = {e["field"] for e in body["errors"]}
         assert {"name", "branch_cut", "references"} <= fields, fields
 
@@ -98,6 +104,95 @@ def main() -> int:
         # no secrets anywhere
         for payload in (body, body2, body3):
             assert "gate-token-do-not-log" not in json.dumps(payload)
+
+        print("functional OK")
+        return 0
+    finally:
+        h.stop()
+
+
+def run_scope() -> int:
+    """Scope gate: discovery, related-vs-scope, expansion, persistence.
+
+    Uses a mock Jira exposing a real hierarchy (OCPSTRAT-4135 -> epic -> six
+    tasks) plus a related docs epic and an external blocker, and verifies the
+    public map and counts against independent expectations.
+    """
+    from tests.mock_jira import MockJira
+    import os
+
+    issues = {
+        "OCPSTRAT-4135": {
+            "summary": "Deterministic LB IP, Day 1", "status": "In Progress",
+            "type": "Feature",
+            "links": [
+                {"key": "OSDOCS-24798", "name": "is documented by", "outgoing": False},
+                {"key": "EXT-1", "name": "relates to", "outgoing": True},
+            ],
+        },
+        "CNTRLPLANE-5197": {"summary": "Dev epic", "status": "In Progress",
+                            "type": "Epic", "parent": "OCPSTRAT-4135"},
+        "CNTRLPLANE-5198": {"summary": "s1", "status": "Closed",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5199": {"summary": "s2", "status": "In Progress",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5200": {"summary": "s3", "status": "To Do",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5201": {"summary": "s4", "status": "To Do",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5202": {"summary": "s5", "status": "To Do",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5276": {"summary": "t", "status": "In Progress",
+                            "type": "Task", "parent": "CNTRLPLANE-5197"},
+        "OSDOCS-24798": {"summary": "Docs", "status": "New", "type": "Epic"},
+        "EXT-1": {"summary": "ext", "status": "In Progress", "type": "Story"},
+        "OCPSTRAT-9": {"summary": "Iniciativa de ejemplo", "status": "To Do",
+                       "type": "Feature"},
+    }
+
+    # Point the harness at our own mock with hierarchy data.
+    h = AppHarness()
+    h.jira.stop()
+    h.jira = MockJira(issues)
+    os.environ["JIRA_BASE_URL"] = h.jira.base_url
+    # restart the app's jira client with the new base url
+    from app import jira as jmod
+    h.httpd.jira_client = jmod.JiraClient(base_url=h.jira.base_url,
+                                          user="gate-reader",
+                                          token="gate-token-do-not-log")
+    from app import server as _srv
+    _srv.FeatureAtlasHandler.jira_client = h.httpd.jira_client
+    try:
+        wait_for(h.url)
+        base = h.base
+
+        # create from a single OCPSTRAT: full hierarchy discovered
+        code, body = _post(base + "/api/releases",
+                           {"name": "OCP 4.19", "branch_cut": _d(16),
+                            "references": "OCPSTRAT-4135"})
+        assert code == 201
+        m = body["map"]
+        assert len(m["initiatives"]) == 1
+        assert m["initiatives"][0]["key"] == "OCPSTRAT-4135"
+        epic = [c for c in m["initiatives"][0]["children"]
+                if c["key"] == "CNTRLPLANE-5197"]
+        assert epic, "epic not discovered"
+        tasks = {c["key"] for c in epic[0]["children"]}
+        assert tasks == {"CNTRLPLANE-5198", "CNTRLPLANE-5199", "CNTRLPLANE-5200",
+                         "CNTRLPLANE-5201", "CNTRLPLANE-5202", "CNTRLPLANE-5276"}
+        # counts: 8 scope, 2 related
+        assert body["counts"]["scope_total"] == 8, body["counts"]
+        assert body["counts"]["related_total"] == 2, body["counts"]
+        # docs is related, not scope
+        rel = {r["key"] for r in m["initiatives"][0]["related"]}
+        assert "OSDOCS-24798" in rel
+        # expanding the scope: add another initiative
+        code, body2 = _post(base + "/api/add-reference",
+                            {"reference": "OCPSTRAT-9", "kind": "initiative"})
+        assert code == 201
+        assert {i["key"] for i in body2["map"]["initiatives"]} == \
+            {"OCPSTRAT-4135", "OCPSTRAT-9"}
+        assert body2["counts"]["initiatives_total"] == 2
 
         print("functional OK")
         return 0

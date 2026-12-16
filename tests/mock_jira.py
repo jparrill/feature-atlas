@@ -1,7 +1,15 @@
 """Local, controlled Jira source for offline tests and gates.
 
 A tiny HTTP server speaking just enough of the Jira REST API
-(`GET /rest/api/2/issue/<KEY>`) for the app to verify its references.
+(``GET /rest/api/2/issue/<KEY>``) for the app to verify its references and
+discover its scope (hierarchy, explicit links, release targets).
+
+Each issue may define: ``summary``, ``status``, ``type``, ``parent``
+(formal hierarchy parent key), ``links`` (list of ``{key,name,outgoing}``)
+and ``target_versions`` (list of release names; omit the key entirely to
+model "field absent from the response", which the app treats as
+unverifiable, not empty).
+
 Each instance owns its own data, so gates can run independent sources.
 """
 
@@ -46,8 +54,34 @@ class MockJira:
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
+            def _send_json(self, code, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
             def do_GET(self):
-                if owner.fail or not self.path.startswith("/rest/api/2/issue/"):
+                if owner.fail:
+                    self.send_response(503)
+                    self.end_headers()
+                    return
+                if self.path.startswith("/rest/api/2/search"):
+                    # JQL of the form: parent = "KEY" (URL-encoded in the query)
+                    import re as _re
+                    import urllib.parse as _up
+                    decoded = _up.unquote(self.path)
+                    m = _re.search(r'parent\s*=\s*"([^"]+)"', decoded)
+                    parent = m.group(1) if m else None
+                    kids = sorted(k for k, v in owner.issues.items()
+                                   if v.get("parent") == parent)
+                    self._send_json(200, {
+                        "issues": [{"key": k} for k in kids],
+                        "total": len(kids),
+                    })
+                    return
+                if not self.path.startswith("/rest/api/2/issue/"):
                     self.send_response(503)
                     self.end_headers()
                     return
@@ -57,18 +91,35 @@ class MockJira:
                     self.send_response(404)
                     self.end_headers()
                     return
-                body = json.dumps({
+                fields = {
+                    "summary": issue["summary"],
+                    "status": {"name": issue["status"]},
+                }
+                if "type" in issue:
+                    fields["issuetype"] = {"name": issue["type"]}
+                if "parent" in issue:
+                    fields["parent"] = {"key": issue["parent"]}
+                if "links" in issue:
+                    fields["issuelinks"] = [
+                        {
+                            "outgoing": ln.get("outgoing", True),
+                            "type": {"name": ln["name"]},
+                            **( {"outwardIssue": {"key": ln["key"]} }
+                               if ln.get("outgoing", True)
+                               else {"inwardIssue": {"key": ln["key"]}} ),
+                        }
+                        for ln in issue["links"]
+                    ]
+                if "target_versions" in issue:
+                    fields["customfield_10855"] = [
+                        {"name": v} for v in issue["target_versions"]
+                    ]
+                self._send_json(200, {
                     "id": key,
                     "key": key,
                     "self": f"{owner.base_url}/browse/{key}",
-                    "fields": {"summary": issue["summary"],
-                               "status": {"name": issue["status"]}},
-                }).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                    "fields": fields,
+                })
 
             def log_message(self, *args):
                 pass

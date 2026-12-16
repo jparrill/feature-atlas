@@ -5,7 +5,7 @@
 
 build: ## Prepare and validate the executable application (offline)
 	python3 -m py_compile app/*.py checks/*.py tests/*.py
-	python3 -m unittest discover -s tests -p "test_release.py" -q
+	python3 -m unittest discover -s tests -p "test_*.py" -q
 	@test -f Containerfile
 	@test -f app/static/app.js
 	@test -f app/static/app.css

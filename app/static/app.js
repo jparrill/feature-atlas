@@ -7,6 +7,12 @@
 
   function show(el, on) { el.hidden = !on; }
 
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
   function clearErrors() {
     document.querySelectorAll("[data-error-for]").forEach(function (p) {
       p.hidden = true;
@@ -37,6 +43,83 @@
     return days + " días restantes";
   }
 
+  var TARGET_LABELS = {
+    ok: "objetivo compatible",
+    missing: "objetivo ausente",
+    mismatch: "discrepancia de release",
+    multi: "múltiples objetivos",
+    unknown: "objetivo no verificable"
+  };
+
+  function targetsLabel(t) {
+    if (!t) return "";
+    var label = TARGET_LABELS[t.state] || t.state;
+    if (t.state === "multi") {
+      label += t.includes_project ? " (incluye el objetivo del proyecto)"
+                                  : " (no incluye el objetivo del proyecto)";
+    }
+    if (t.values && t.values.length) label += ": " + t.values.join(", ");
+    return label;
+  }
+
+  // Builds one issue row. `node` comes from the map API; `depth` indents the
+  // row. The canonical link is always present, independent of expansion.
+  function issueRow(node, depth, kind) {
+    var li = document.createElement("li");
+    li.className = "node" + (node.manual ? " manual" : "");
+    li.dataset.key = node.key;
+    var pad = ' style="padding-left:' + (depth * 1.25) + 'rem"';
+    var html = "";
+    html += '<button type="button" class="toggle" data-toggle="' + esc(node.key) +
+      '" aria-expanded="false" aria-label="Expandir ' + esc(node.key) + '">▸</button>';
+    html += '<a class="key" href="' + esc(node.url || "") + '" target="_blank" rel="noopener">' +
+      esc(node.key) + "</a>";
+    html += '<span class="title">' + esc(node.title || "") + "</span>";
+    if (node.type) html += '<span class="type">' + esc(node.type) + "</span>";
+    html += '<span class="status">' + esc(node.status || "") + "</span>";
+    var tl = targetsLabel(node.targets);
+    if (tl) html += '<span class="targets">' + esc(tl) + "</span>";
+    if (kind) html += '<span class="kind">' + esc(kind) + "</span>";
+    if (node.manual) html += '<span class="manual-tag">manual</span>';
+    (node.blockers || []).forEach(function (b) {
+      html += '<span class="blocker">bloqueado por <a href="' + esc(b.url || "") +
+        '" target="_blank" rel="noopener">' + esc(b.key) + "</a> (" +
+        esc(b.status || "estado desconocido") + ", " + esc(b.reason) + ")</span>";
+    });
+    if (node.error) html += '<span class="error-text">' + esc(node.error) + "</span>";
+    li.innerHTML = html;
+    return li;
+  }
+
+  // Recursively renders a node's subtree as nested <ul> under `parentLi`.
+  // Keeps a per-node open state so collapse/expand is stable across renders.
+  function renderSubtree(node, parentEl, depth) {
+    var kids = (node.children || []).concat(node.related || []);
+    if (!kids.length) return;
+    var ul = document.createElement("ul");
+    ul.className = "subtree";
+    ul.hidden = true;
+    var anyOpen = false;
+    kids.forEach(function (child) {
+      var row = issueRow(child, depth + 1, child.kind === "doc" ?
+        "documentación relacionada" : child.kind === "relates" ?
+        "relacionado" : child.kind === "split" ? "división" : null);
+      if (openState[child.key]) {
+        ul.hidden = false;
+        anyOpen = true;
+      }
+      ul.appendChild(row);
+      renderSubtree(child, ul, depth + 1);
+    });
+    parentEl.appendChild(ul);
+    if (anyOpen) {
+      var t = parentEl.querySelector('[data-toggle="' + node.key + '"]');
+      if (t) { t.textContent = "▾"; t.setAttribute("aria-expanded", "true"); }
+    }
+  }
+
+  var openState = {};
+
   function render(data) {
     show($("#project-form"), false);
     show($("#empty-state"), false);
@@ -66,35 +149,52 @@
     ul.textContent = "";
     state.classList.remove("error");
     show($("#retry-sync"), false);
+
+    var counts = $("#scope-counts");
+    if (data.counts) {
+      counts.textContent = "Alcance: " + data.counts.scope_total +
+        " · Relacionados (fuera de alcance): " + data.counts.related_total;
+    } else {
+      counts.textContent = "";
+    }
+
     if (data.sync.state === "syncing") {
       state.textContent = "Sincronización en curso…";
-    } else if (data.sync.state === "error") {
+    } else if (data.sync.state === "error" && !data.map) {
       state.textContent = "No se pudieron verificar las iniciativas. " +
         (data.sync.last_error || "Reintenta la consulta.");
       state.classList.add("error");
       show($("#retry-sync"), true);
       data.items.forEach(function (i) {
         var li = document.createElement("li");
-        li.innerHTML = '<span class="key">' + i.key + "</span> " +
-          '<span class="status">' + (i.error || "error") + "</span>";
+        li.innerHTML = '<span class="key">' + esc(i.key) + "</span> " +
+          '<span class="status">' + esc(i.error || "error") + "</span>";
         ul.appendChild(li);
       });
     } else {
-      state.textContent = data.items.length
-        ? data.sync.synced_at ? "Sincronizado " + data.sync.synced_at : "Iniciativas recuperadas"
-        : "Sin iniciativas todavía";
-      data.items.forEach(function (i) {
-        var li = document.createElement("li");
-        if (i.error) {
-          li.innerHTML = '<span class="key">' + i.key + '</span> <span class="status">' +
-            i.error + "</span>";
-        } else {
-          li.innerHTML = '<a class="key" href="' + i.url + '" target="_blank" rel="noopener">' +
-            i.key + '</a><span class="title">' + (i.title || "") +
-            '</span><span class="status">' + (i.status || "") + "</span>";
-        }
-        ul.appendChild(li);
-      });
+      state.textContent = data.sync.synced_at
+        ? "Sincronizado " + data.sync.synced_at
+        : "Mapa disponible";
+      if (data.map && data.map.initiatives && data.map.initiatives.length) {
+        data.map.initiatives.forEach(function (init) {
+          var row = issueRow(init, 0, null);
+          ul.appendChild(row);
+          renderSubtree(init, row, 0);
+        });
+      } else {
+        data.items.forEach(function (i) {
+          var li = document.createElement("li");
+          if (i.error) {
+            li.innerHTML = '<span class="key">' + esc(i.key) + '</span> <span class="status">' +
+              esc(i.error) + "</span>";
+          } else {
+            li.innerHTML = '<a class="key" href="' + esc(i.url) + '" target="_blank" rel="noopener">' +
+              esc(i.key) + '</a><span class="title">' + esc(i.title || "") +
+              '</span><span class="status">' + esc(i.status || "") + "</span>";
+          }
+          ul.appendChild(li);
+        });
+      }
     }
   }
 
@@ -105,6 +205,22 @@
       .catch(function () {
         $("#sync-state").textContent = "No se pudo cargar el proyecto.";
       });
+  }
+
+  function wireToggle() {
+    $("#initiatives").addEventListener("click", function (ev) {
+      var btn = ev.target.closest("[data-toggle]");
+      if (!btn) return;
+      var key = btn.getAttribute("data-toggle");
+      var li = btn.closest("li.node");
+      var ul = li ? li.querySelector(":scope > ul.subtree") : null;
+      if (!ul) return;
+      var open = ul.hidden;
+      ul.hidden = !open;
+      btn.textContent = open ? "▾" : "▸";
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      openState[key] = open;
+    });
   }
 
   document.addEventListener("DOMContentLoaded", function () {
@@ -135,12 +251,44 @@
         })
         .then(function (res) {
           if (!res.ok) { renderErrors(res.body.errors); return; }
-          showForm(); // hide form
+          showForm();
           show($("#project-form"), false);
           render(res.body);
         })
         .catch(function () { renderErrors([{ field: "name", message: "Error de red" }]); });
     });
+    document.getElementById("add-ref-form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var form = ev.target;
+      var payload = new URLSearchParams();
+      payload.set("reference", form.elements["reference"].value);
+      payload.set("kind", form.elements["kind"].value);
+      clearErrors();
+      fetch(prefix + "/api/add-reference", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: payload.toString(),
+      })
+        .then(function (r) {
+          return r.json().then(function (body) { return { ok: r.ok, body: body }; });
+        })
+        .then(function (res) {
+          if (!res.ok) {
+            (res.body.errors || []).forEach(function (e) {
+              var p = document.querySelector('[data-error-for="' + e.field + '"]');
+              if (p) { p.textContent = e.message; p.hidden = false; }
+            });
+            return;
+          }
+          form.elements["reference"].value = "";
+          render(res.body);
+        })
+        .catch(function () {
+          var p = document.querySelector('[data-error-for="reference"]');
+          if (p) { p.textContent = "Error de red"; p.hidden = false; }
+        });
+    });
+    wireToggle();
     load();
   });
 })();

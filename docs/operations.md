@@ -125,7 +125,7 @@ ejecuta sin acceso a la red.
 
 ## Containerfile
 
-El `Containerfile` usa una imagen Python disponible localmente (UBI9
-python-312), se construye **offline sin descargas**, expone el puerto 8080 y
+El `Containerfile` usa una imagen Python disponible localmente
+(`docker.io/library/python:3.12-slim`), se construye **offline sin descargas**, expone el puerto 8080 y
 permite montar el almacenamiento persistente fuera de la imagen
 (`/var/lib/feature-atlas`).

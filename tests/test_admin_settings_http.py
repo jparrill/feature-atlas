@@ -105,6 +105,26 @@ class AdminSettingsHTTPTests(unittest.TestCase):
         self.assertEqual(self.save_jira(csrf, token="", base_url="https://jira.svc.redhat.com")[0], 400)
         self.assertEqual(self.save_jira(csrf, token="")[0], 303)
 
+    def test_schedule_and_pause_require_admin_and_survive_restart(self):
+        release = self.httpd.storage.create_release({
+            "name": "OCP 5.2", "branch_cut": "2027-03-31", "feature_freeze": None,
+            "code_freeze": None, "references": [{"key": "OCPSTRAT-4135"}]})
+        form = {"source": "schedule", "csrf": self.csrf(), "jira_minutes": "10", "github_minutes": "45"}
+        self.assertEqual(self.request("POST", form=form, auth=False)[0], 401)
+        self.assertEqual(self.request("POST", form=form)[0], 303)
+        for value in ("0", "1441", "3.5", "bad", ""):
+            self.assertEqual(self.request("POST", form={**form, "jira_minutes": value})[0], 400)
+        toggle = {"source": "pr_updates", "action": "pause", "release": release, "csrf": form["csrf"]}
+        self.assertEqual(self.request("POST", form={**toggle, "csrf": ""})[0], 403)
+        self.assertEqual(self.request("POST", form={**toggle, "release": 999})[0], 400)
+        self.assertEqual(self.request("POST", form=toggle)[0], 303)
+        self.stop_server(self.httpd, self.thread)
+        self.start_server()
+        self.assertEqual(server.refresh_intervals(self.httpd.storage), {"jira": 600, "github": 2700})
+        self.assertTrue(self.httpd.storage.pr_paused(release))
+        self.assertEqual(self.request("POST", form={**toggle, "action": "resume"})[0], 303)
+        self.assertFalse(self.httpd.storage.pr_paused(release))
+
     def test_saved_settings_are_used_by_release_refresh_and_survive_restart(self):
         csrf = self.csrf()
         status, headers, _ = self.save_jira(csrf)

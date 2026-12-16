@@ -101,6 +101,73 @@ class RefreshHttpBase(unittest.TestCase):
         return post_form(self.base + "/api/releases", fields)
 
 
+class TestReleaseSelection(RefreshHttpBase):
+    def test_selection_scopes_reads_refresh_activity_and_additions(self):
+        _, older = self.create(name="Older", branch_cut="2027-03-31", references="OCPSTRAT-4135")
+        _, newer = self.create(name="Newer", branch_cut="2027-09-30", references="OCPSTRAT-9",
+                               pause_prs="1")
+        query = "?release=" + str(older["release"]["id"])
+        with mock.patch.object(server, "run_refresh") as refresh:
+            _, listing = get_json(self.base + "/api/releases")
+            self.assertEqual([row["header"]["release"] for row in listing["releases"]], ["Newer", "Older"])
+            self.assertEqual(get_json(self.base + "/api/status")[1]["releases"], 2)
+            for bad in ("", "?release=", "?release=1&release=2", "?release=bad", "?release=999"):
+                self.assertIn(post_form(self.base + "/api/retry" + bad, {})[0], (400, 404))
+            refresh.assert_not_called()
+        self.assertEqual(get_json(self.base + "/api/activity" + query)[1]["github"]["state"], "done")
+        self.assertEqual(newer["sync"]["sources"]["github"]["state"], "paused")
+        _, data = post_form(self.base + "/api/add-reference" + query,
+                            {"reference": "OCPSTRAT-9", "kind": "initiative"})
+        self.assertEqual(data["release"]["name"], "Older")
+        _, refreshed = post_form(self.base + "/api/retry" + query, {})
+        self.assertEqual(refreshed["release"]["name"], "Older")
+        self.assertEqual(get_json(self.base + "/api/projects" + query + "&cached=1")[1]["counts"]["initiatives_total"], 2)
+        self.assertEqual(get_json(self.base + "/api/projects?cached=1")[1]["counts"]["initiatives_total"], 1)
+
+    def test_paused_release_keeps_its_snapshot_without_github_requests(self):
+        _, data = self.create(name="Active", branch_cut="2027-03-31", references="OCPSTRAT-4135")
+        rid = data["release"]["id"]
+        self.assertGreater(data["pr_counts"]["pr_total"], 0)
+        store = self.httpd.storage
+        store.set_pr_paused(rid, True)
+        previous = store.load_prs(rid)
+        self.set_now("2026-12-16T14:00:00+00:00")
+        self.jira.issues["OCPSTRAT-4135"]["status"] = "Release Pending"
+        with mock.patch.object(server.github.GithubClient, "_request") as requests:
+            _, result = post_form(self.base + f"/api/retry?release={rid}", {})
+            self.assertEqual(result["items"][0]["status"], "Release Pending")
+            self.assertEqual(result["sync"]["state"], "ok")
+            self.assertEqual(result["sync"]["sources"]["github"]["state"], "paused")
+            self.assertEqual(result["sync"]["sources"]["github"]["last_ok_at"], self.t0)
+            self.assertEqual(store.load_prs(rid), previous)
+            self.assertEqual(self.httpd.coordinator.due_sources(rid), set())
+            requests.assert_not_called()
+        store.set_pr_paused(rid, False)
+        self.assertEqual(self.httpd.coordinator.due_sources(rid), {"github"})
+        _, resumed = post_form(self.base + f"/api/retry?release={rid}", {})
+        self.assertEqual(resumed["sync"]["sources"]["github"]["last_ok_at"], self._now)
+
+    def test_scheduler_uses_independent_live_intervals(self):
+        coordinator = self.httpd.coordinator
+        scheduler = server._Scheduler(coordinator)
+        self.httpd.storage.set_refresh_schedule(5, 15)
+        with mock.patch.object(server.time, "monotonic", return_value=1000) as clock:
+            _, data = self.create(name="Active", branch_cut="2027-03-31", references="OCPSTRAT-4135")
+            rid = data["release"]["id"]
+            clock.return_value += 300
+            with mock.patch.object(server.github.GithubClient, "_request") as requests:
+                scheduler._pass(periodic=True)
+                requests.assert_not_called()
+                self.assertEqual(coordinator.activity(rid)["jira"]["state"], "done")
+            self.httpd.storage.set_refresh_schedule(30, 10)
+            clock.return_value += 300
+            with mock.patch.object(jira.JiraClient, "fetch_full") as fetch:
+                scheduler._pass(periodic=True)
+                fetch.assert_not_called()
+                self.assertEqual(coordinator.activity(rid)["github"]["state"], "done")
+                self.assertEqual(coordinator.due_sources(rid, periodic=True), set())
+
+
 class TestOpenStale(RefreshHttpBase):
     def test_open_stale_serves_last_valid_and_refreshes_background(self):
         code, body = self.create(name="OCP 4.19", branch_cut="2026-12-31",

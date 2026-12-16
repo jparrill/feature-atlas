@@ -1,5 +1,12 @@
 # Using Feature Atlas
 
+## Choose a release
+
+The home page lists saved releases, newest first. Each card shows the Branch
+Cut countdown, Jira progress and source status from the cache. Select a card
+to open its map. **All releases** returns here. Different tabs can show
+different releases: the URL identifies which release to read, refresh or extend.
+
 ## Create a release
 
 1. Select **New release**. Opening the form does not create data.
@@ -12,7 +19,8 @@
    https://redhat.atlassian.net/browse/OCPSTRAT-3926
    ```
 
-4. Choose **Create release**. Correct any errors next to the relevant field.
+4. Optionally select **Start with PR updates paused** for Jira-only discovery.
+5. Choose **Create release**. Correct any errors next to the relevant field.
    Discovery starts after the configuration is saved. If a source fails,
    retry without creating another release.
 
@@ -30,7 +38,7 @@ including overdue ones. Jira never changes your release or calendar.
 The overview shows progress, work needing attention and an expandable card
 for each root. Select a title or a sidebar entry to open its entire tree.
 On a narrow screen, use the section selector. Copy the address with its
-`#OCPSTRAT-…` fragment to share the section with another authorized reader.
+`?release=…#OCPSTRAT-…` suffix to share the section with another authorized reader.
 Use **Expand all**, **Collapse all**, individual arrows, or **Back to map**.
 Issue keys and PR numbers open the source record in a new tab.
 
@@ -90,6 +98,17 @@ the same release. Patch versions, distinct streams and other product names
 remain separate. The map displays the original target strings.
 
 ## Refresh
+
+In **Settings → Automatic refresh**, set independent Jira and GitHub intervals
+in whole minutes (1–1440) and select **Save intervals**. These apply to all
+releases without a restart. The default is 25 minutes for each source.
+
+Under **PR updates by release**, select **Pause** to stop GitHub discovery,
+reviews and CI checks for a single release, including during manual refresh.
+Jira continues to update. Saved PRs stay visible as **Cached**. **Resume**
+allows GitHub updates again; open the release and select **Refresh** to
+request an immediate check. GitHub credentials and repositories are still
+required. Settings requires administrator access.
 
 The portal opens the latest saved map. Stale data triggers a background
 refresh. Select **Refresh** to request one directly. The activity panel

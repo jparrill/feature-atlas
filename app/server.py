@@ -67,6 +67,13 @@ def cadence_seconds() -> float:
         return float(DEFAULT_CADENCE_SECONDS)
 
 
+def refresh_intervals(storage: Storage) -> dict:
+    schedule = storage.refresh_schedule()
+    if schedule:
+        return {source: minutes * 60 for source, minutes in schedule.items()}
+    return dict.fromkeys((JIRA_SOURCE, GITHUB_SOURCE), max(.1, cadence_seconds()))
+
+
 def fresh_window_seconds() -> float:
     try:
         return float(os.environ.get("FA_FRESH_WINDOW", DEFAULT_FRESH_WINDOW_SECONDS))
@@ -163,7 +170,7 @@ def _collect_scope_issues(discovery: dict) -> list[str]:
 
 
 def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
-                 discovery: dict, keys: list[str], report=None) -> tuple[dict, dict, dict]:
+                 discovery: dict, keys: list[str], report=None, *, paused=None) -> tuple[dict, dict, dict] | None:
     """Discover PRs for the scope using Jira dev links + text search.
 
     Returns ``(prs, associations, coverage)``:
@@ -189,6 +196,8 @@ def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
     prs: dict[str, dict] = {}
     complete_all = True
     for index, key in enumerate(keys, 1):
+        if paused and paused():
+            return None
         if report:
             report("github", current=index, total=len(keys))
         try:
@@ -204,6 +213,8 @@ def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
         for ln in links:
             ident = f"{ln['repo']}#{ln['number']}"
             if ident not in prs:
+                if paused and paused():
+                    return None
                 try:
                     p = gh_client.fetch_pr(ln["repo"], ln["number"])
                 except github.GithubError:
@@ -215,6 +226,8 @@ def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
     # Enrich each PR with review/CI/conflict (bounded, per-PR).
     enriched: dict[str, dict] = {}
     for index, (ident, p) in enumerate(prs.items(), 1):
+        if paused and paused():
+            return None
         if report:
             report("github", current=index, total=len(prs), detail="reviews")
         try:
@@ -301,8 +314,8 @@ def _assemble_project(rel: dict, storage: Storage, release_id: int) -> dict:
         prs = prs_payload.get("prs", {})
         associations = prs_payload.get("associations", {})
         coverage = prs_payload.get("coverage", {})
-    if any((storage.source_state(release_id, src) or {}).get("error")
-           for src in (JIRA_SOURCE, GITHUB_SOURCE)):
+    if rel["pr_paused"] or any((storage.source_state(release_id, src) or {}).get("error")
+                               for src in (JIRA_SOURCE, GITHUB_SOURCE)):
         coverage = {key: {"complete": False} for key in sc}
     map_data = prmod.attach_prs(map_data, prs, associations, coverage)
     pr_counts = prmod.pr_counts(map_data)
@@ -321,7 +334,8 @@ def _assemble_project(rel: dict, storage: Storage, release_id: int) -> dict:
 
 def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
                 release_id: int,
-                gh_client: github.GithubClient | None = None, *, report=None) -> dict:
+                gh_client: github.GithubClient | None = None, *, report=None,
+                sources=None) -> dict:
     """Refresh one project: Jira and GitHub are queried independently.
 
     Each source keeps its own persisted state (last successful query, error,
@@ -338,6 +352,19 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
     Returns the project data ready to serve, built from the persisted
     (last valid per source) state.
     """
+    if sources is None or JIRA_SOURCE in sources:
+        _refresh_jira(storage, jira_client, release_id, report)
+    if storage.pr_paused(release_id):
+        if report:
+            report("github", "paused")
+    elif sources is None or GITHUB_SOURCE in sources:
+        _refresh_github(storage, gh_client, release_id, report)
+    if report:
+        report("map")
+    return _serve_project(storage, release_id)
+
+
+def _refresh_jira(storage, jira_client, release_id, report):
     rel = storage.get_release(release_id)
     manual = storage.manual_refs(release_id)
     keys = scope_keys(rel, manual)
@@ -391,16 +418,20 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
                                   last_ok_at=now_iso(), error=None,
                                   complete=True)
 
-    # Serve from the last persisted graph (new one on success, previous on
-    # failure).
-    graph = storage.load_graph(release_id)
     if report:
         report("jira", "done" if discovery["complete"] else "partial", count=len(verified))
 
-    # --- GitHub (independent; needs a Jira discovery to search against) --
+
+def _refresh_github(storage, gh_client, release_id, report):
+    graph = storage.load_graph(release_id)
     if graph and gh_client is not None and gh_client.api_url:
-        prs, associations, coverage = discover_prs(
-            storage, gh_client, graph, list(graph["issues"]), report)
+        result = discover_prs(storage, gh_client, graph, list(graph["issues"]), report,
+                              paused=lambda: storage.pr_paused(release_id))
+        if result is None or storage.pr_paused(release_id):
+            if report:
+                report("github", "paused")
+            return
+        prs, associations, coverage = result
         # discover_prs records per-key coverage instead of raising. The
         # source is treated as failed when no key could be verified (e.g.
         # GitHub unreachable / rate limited), in which case the previous PR
@@ -438,17 +469,6 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
                    count=len(prs))
     elif report:
         report("github", "blocked" if gh_client and gh_client.api_url else "disabled")
-
-    # --- Assemble the response from persisted (last valid) state --------
-    if report:
-        report("map")
-    graph = storage.load_graph(release_id)
-    if graph is None:
-        return build_project_data(rel, storage.sync_items(release_id),
-                                  None, None,
-                                  sync_states=source_states_view(storage,
-                                                                 release_id))
-    return _assemble_project(rel, storage, release_id)
 
 
 def _configured_sources() -> list[str]:
@@ -491,6 +511,9 @@ def source_states_view(storage: Storage, release_id: int) -> dict:
         }
     configured = _configured_sources()
     out[GITHUB_SOURCE]["configured"] = GITHUB_SOURCE in configured
+    if storage.pr_paused(release_id):
+        out[GITHUB_SOURCE].update(state="paused", error=None)
+        configured = [JIRA_SOURCE]
     relevant = [out[s] for s in configured]
     states = {v["state"] for v in relevant}
     has_error = any(v["error"] for v in relevant)
@@ -530,26 +553,55 @@ class RefreshCoordinator:
         self._lock_guard = threading.Lock()
         self._pending: dict[int, bool] = {}
         self._activity: dict[int, dict] = {}
+        self._started = time.monotonic()
+        self._finished = {}
 
     def activity(self, release_id: int) -> dict:
         # Step values are replaced, never mutated after publication.
         with self._lock_guard:
             return self._activity.get(release_id, {}).copy()
 
-    def _run(self, release_id, jira_client, gh_client):
+    def due_sources(self, release_id, *, periodic=False):
+        intervals = refresh_intervals(self.storage)
+        now = time.monotonic()
+        due = set()
+        for source in _configured_sources():
+            if source == GITHUB_SOURCE and self.storage.pr_paused(release_id):
+                continue
+            with self._lock_guard:
+                finished = self._finished.get((release_id, source))
+            if periodic:
+                if now - (finished if finished is not None else self._started) >= intervals[source]:
+                    due.add(source)
+            else:
+                state = self.storage.source_state(release_id, source)
+                if is_stale(state and state["last_ok_at"]):
+                    due.add(source)
+        return due
+
+    def _run(self, release_id, jira_client, gh_client, sources=None):
+        jira_state = "running" if sources is None or JIRA_SOURCE in sources else "skipped"
+        gh_state = "pending" if gh_client and gh_client.api_url else "disabled"
+        if self.storage.pr_paused(release_id):
+            gh_state = "paused"
+        elif gh_state == "pending" and sources is not None and GITHUB_SOURCE not in sources:
+            gh_state = "skipped"
         with self._lock_guard:
             self._activity[release_id] = {
-                "jira": {"state": "running"},
-                "github": {"state": "pending" if gh_client and gh_client.api_url else "disabled"},
+                "jira": {"state": jira_state},
+                "github": {"state": gh_state},
                 "map": {"state": "pending"},
             }
 
         def report(step, state="running", **fields):
             with self._lock_guard:
                 self._activity[release_id][step] = {"state": state, **fields}
+                if step != "map" and state in ("done", "partial", "blocked"):
+                    self._finished[release_id, step] = time.monotonic()
 
         try:
-            data = run_refresh(self.storage, jira_client, release_id, gh_client, report=report)
+            data = run_refresh(self.storage, jira_client, release_id, gh_client, report=report,
+                               sources=sources)
         except Exception:
             with self._lock_guard:
                 steps = self._activity[release_id]
@@ -569,7 +621,7 @@ class RefreshCoordinator:
             return lock
 
     def request_refresh(self, release_id: int, jira_client=None, gh_client=None,
-                        force: bool = False):
+                        force: bool = False, *, sources=None):
         """Return the fresh project payload, or None when a run is in flight.
 
         With ``force`` (manual refresh) the request still coalesces: it never
@@ -578,14 +630,14 @@ class RefreshCoordinator:
         """
         lock = self._lock_for(release_id)
         if not lock.acquire(blocking=False):
-            with self._lock_guard:
-                self._pending[release_id] = True
+            if sources is None:
+                self.mark_pending(release_id)
             return None
         try:
             use_settings = self.clients is not None and jira_client is None and gh_client is None
             if use_settings:
                 jira_client, gh_client = self.clients()
-            data = self._run(release_id, jira_client, gh_client)
+            data = self._run(release_id, jira_client, gh_client, sources)
             # A trigger that arrived while this run was in flight (e.g. a
             # reference added or a manual refresh requested) is honoured with
             # exactly one follow-up pass, so the addition is processed in
@@ -620,20 +672,9 @@ class RefreshCoordinator:
         due = []
         for rel in self.storage.all_releases():
             rid = rel["id"]
-            if self._take_pending(rid) or _needs_refresh(self.storage, rid):
+            if self._had_pending(rid) or self.due_sources(rid):
                 due.append(rel)
         return due
-
-
-def _needs_refresh(storage: Storage, release_id: int) -> bool:
-    """True when the open project has no data yet or is outside the
-    freshness window (either source), so opening it should start a
-    background refresh."""
-    for source in _configured_sources():
-        st = storage.source_state(release_id, source)
-        if is_stale(st["last_ok_at"] if st else None):
-            return True
-    return False
 
 
 def _serve_project(storage: Storage, release_id: int) -> dict:
@@ -666,13 +707,20 @@ PAGE = """<!doctype html>
 <header class="app-header">
   <a class="brand" href="{prefix}/">Feature Atlas</a>
   <div class="header-actions">
+    <a id="all-releases" class="btn" href="{prefix}/" hidden>All releases</a>
     <a class="btn" href="{prefix}/admin/settings">Settings</a>
     <button id="new-project" type="button" class="btn">New release</button>
   </div>
 </header>
 <main>
+  <section id="release-picker" hidden aria-labelledby="releases-title">
+    <h1 id="releases-title">Releases</h1>
+    <p>Choose a release to explore its work map.</p>
+    <div id="release-list"></div>
+  </section>
+  <p id="load-status" role="status">Loading releases…</p>
   <section id="project-form" hidden>
-    <h2 id="project-form-title">New release</h2>
+    <h1 id="project-form-title">New release</h1>
     <form id="release-form" action="{prefix}/api/releases" method="post" novalidate>
       <div class="field">
         <label for="f-name">Release name or version</label>
@@ -700,7 +748,9 @@ PAGE = """<!doctype html>
                   placeholder="OCPSTRAT-4135&#10;https://jira.svc.redhat.com/browse/OCPSTRAT-9"></textarea>
         <p class="error" data-error-for="references" role="alert" hidden></p>
       </div>
+      <label class="pause-option"><input type="checkbox" name="pause_prs" value="1"> Start with PR updates paused</label>
       <button type="submit" class="btn primary">Create release</button>
+      <a class="btn" href="{prefix}/">Cancel</a>
     </form>
   </section>
   <section id="project-view" hidden>
@@ -789,7 +839,7 @@ PAGE = """<!doctype html>
     </section>
     </div>
   </section>
-  <section id="empty-state">
+  <section id="empty-state" hidden>
     <p>Create a release from your OCPSTRAT list to explore its epics, tasks and pull requests.</p>
     <button id="empty-new" type="button" class="btn primary">Create a release</button>
   </section>
@@ -827,8 +877,11 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         if path == "/api/status":
             self._status()
         elif path == "/api/activity":
-            rel = self.storage.latest_release()
-            self._json(200, self.coordinator.activity(rel["id"]) if rel else {})
+            rel = self._selected_release()
+            if rel is not None:
+                self._json(200, self.coordinator.activity(rel["id"]) if rel else {})
+        elif path == "/api/releases":
+            self._releases()
         elif path == "/api/projects":
             self._projects()
         elif path == "/admin/settings":
@@ -918,7 +971,12 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
                 if not hmac.compare_digest(form.get("csrf", "").encode(), csrf.encode()):
                     self._send(403, b"Invalid settings confirmation", mime, headers)
                     return
-                self.settings.save(form.get("source", ""), form, (self.jira_client, self.gh_client))
+                if form.get("source") in ("schedule", "pr_updates"):
+                    self.settings.save_refresh(self.storage, form)
+                    if hasattr(self.server, "scheduler"):
+                        self.server.scheduler.wake.set()
+                else:
+                    self.settings.save(form.get("source", ""), form, (self.jira_client, self.gh_client))
             except UnicodeError:
                 status, error = 400, "Invalid settings form."
             except ValueError as exc:
@@ -930,7 +988,9 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
                 self._send(303, b"", mime, (*headers, location))
                 return
         saved = urllib.parse.urlsplit(self.path).query == "saved=1"
-        body = self.settings.render(self.prefix, csrf, self.integration_clients(), saved=saved, error=error)
+        body = self.settings.render(self.prefix, csrf, self.integration_clients(),
+                                    intervals=refresh_intervals(self.storage),
+                                    releases=self.storage.all_releases(), saved=saved, error=error)
         self._send(status, body, "text/html; charset=utf-8", headers)
 
     def _static(self):
@@ -948,21 +1008,62 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
 
     # --- API -----------------------------------------------------------
     def _status(self):
-        rel = self.storage.latest_release()
         jira_client, gh_client = self.integration_clients()
         self._json(200, {
             "status": "ok",
             "version": "0.1.0",
             "app_path": self.prefix,
-            "releases": 1 if rel else 0,
+            "releases": len(self.storage.all_releases()),
             "jira_configured": bool(jira_client and jira_client.base_url),
             "github_configured": bool(gh_client and gh_client.api_url),
             "time": datetime.datetime.now(datetime.UTC).isoformat(),
         })
 
+    def _releases(self):
+        # Summarize saved Jira data only. Listing releases never starts discovery.
+        rows = []
+        for rel in reversed(self.storage.all_releases()):
+            rid = rel["id"]
+            graph = self.storage.load_graph(rid)
+            manual = self.storage.manual_refs(rid)
+            indicator = None
+            if graph:
+                included = scope.compute_scope(graph, roots=[r["key"] for r in rel["references"]],
+                                               manual=[m["key"] for m in manual])
+                indicator = progress.compute_progress(graph, included)["global"]
+            rows.append({"id": rid, "header": release.project_header(rel, today_str()),
+                         "roots": len(scope_keys(rel, manual)), "progress": indicator,
+                         "sync": source_states_view(self.storage, rid)})
+        self._json(200, {"releases": rows})
+
+    def _query(self):
+        return urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+
+    def _selected_release(self):
+        ids = self._query().get("release")
+        if ids is None:
+            # Legacy single-release clients omit the ID. Never retarget a
+            # write to another release when the intended project is ambiguous.
+            if self.command == "POST":
+                releases = self.storage.all_releases()
+                if len(releases) != 1:
+                    self._json(400 if releases else 404, {"error": "Select a release."})
+                    return None
+                return releases[0]
+            return self.storage.latest_release() or {}
+        if len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,17}", ids[0]):
+            self._json(400, {"error": "Invalid release ID."})
+            return None
+        rel = self.storage.get_release(int(ids[0]))
+        if not rel:
+            self._json(404, {"error": "Release not found."})
+        return rel
+
     def _projects(self):
-        rel = self.storage.latest_release()
+        rel = self._selected_release()
         if rel is None:
+            return
+        if not rel:
             self._json(200, build_project_data(None, []))
             return
         # Serve the last valid state persisted by the last refresh run
@@ -971,11 +1072,11 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         data = _serve_project(self.storage, rel["id"])
         # Opening a project that has no data yet, or whose data is stale,
         # starts a background refresh (coalesced; never duplicate).
-        if (not urllib.parse.urlsplit(self.path).query and self.coordinator
-                and _needs_refresh(self.storage, rel["id"])):
-            threading.Thread(target=self.coordinator.request_refresh,
-                              args=(rel["id"],),
-                             daemon=True).start()
+        if "cached" not in self._query() and self.coordinator:
+            sources = self.coordinator.due_sources(rel["id"])
+            if sources:
+                threading.Thread(target=self.coordinator.request_refresh, args=(rel["id"],),
+                                 kwargs={"sources": sources}, daemon=True).start()
         self._json(200, data)
 
     def _read_form(self) -> dict:
@@ -995,16 +1096,20 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             self._json(400, {"errors": out["errors"]})
             return
         # persist BEFORE discovery: survives restarts even if Jira is down
-        release_id = self.storage.create_release(out["value"])
+        release_id = self.storage.create_release(out["value"], pause_prs=form.get("pause_prs") == "1")
+        if self._query().get("background") == ["1"]:
+            data = _serve_project(self.storage, release_id)
+            threading.Thread(target=self.coordinator.request_refresh, args=(release_id,), daemon=True).start()
+            self._json(201, data)
+            return
         data = self.coordinator.request_refresh(release_id, force=True)
         if data is None:
             data = _serve_project(self.storage, release_id)
         self._json(201, data)
 
     def _retry(self):
-        rel = self.storage.latest_release()
+        rel = self._selected_release()
         if rel is None:
-            self._json(404, {"error": "no release configured"})
             return
         data = self.coordinator.request_refresh(rel["id"], force=True)
         if data is None:
@@ -1022,9 +1127,8 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         if key is None:
             self._json(400, {"errors": [{"field": "reference", "message": err}]})
             return
-        rel = self.storage.latest_release()
+        rel = self._selected_release()
         if rel is None:
-            self._json(404, {"error": "no release configured"})
             return
         # explicit membership decision, independent of the discovery
         self.storage.add_manual_ref(rel["id"], key, kind)
@@ -1047,21 +1151,16 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
 
 
 class _Scheduler:
-    """Stoppable periodic refresh: every ``cadence`` seconds, refresh every
-    due release (never verified, stale, or pending a late addition).
-
-    The first pass runs at startup (after a short delay so the server is
-    ready); subsequent passes honour the configured cadence. ``stop`` wakes
-    the loop and joins it.
-    """
+    """Check independent source deadlines and wake immediately on settings changes."""
 
     def __init__(self, coordinator: RefreshCoordinator,
                  interval: float | None = None,
                  start_delay: float = 0.2):
         self.coordinator = coordinator
-        self.interval = interval if interval is not None else cadence_seconds()
+        self.interval = interval
         self.start_delay = start_delay
         self._stop = threading.Event()
+        self.wake = threading.Event()
         self._thread: threading.Thread | None = None
 
     def start(self):
@@ -1072,21 +1171,26 @@ class _Scheduler:
         if self._stop.wait(self.start_delay):
             return
         self._pass()
-        while not self._stop.wait(self.interval):
+        while not self._stop.is_set():
+            intervals = refresh_intervals(self.coordinator.storage)
+            self.wake.wait(self.interval or min(15, *intervals.values()))
+            self.wake.clear()
             self._pass(periodic=True)
 
     def _pass(self, periodic=False):
-        releases = (self.coordinator.storage.all_releases() if periodic
-                    else self.coordinator.due_releases())
-        for rel in releases:
-            if self._stop.is_set():
-                break
-            # due_releases already consumed any pending flag; coalescing is
-            # still enforced by the coordinator's per-release lock.
-            self.coordinator.request_refresh(rel["id"])
+        if self._stop.is_set():
+            return
+        for rel in self.coordinator.storage.all_releases():
+            rid = rel["id"]
+            sources = self.coordinator.due_sources(rid, periodic=periodic)
+            if self.coordinator._take_pending(rid):
+                sources = None
+            if not self._stop.is_set() and (sources is None or sources):
+                self.coordinator.request_refresh(rid, sources=sources)
 
     def stop(self):
         self._stop.set()
+        self.wake.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
 

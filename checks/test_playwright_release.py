@@ -13,6 +13,42 @@ from tests.mock_github import MockGithub
 
 
 class ReleaseFormTest(unittest.TestCase):
+    def test_select_release_and_manage_refresh_settings(self):
+        password = "only-used-in-this-local-test"
+        self.enterContext(mock.patch.dict(os.environ, FA_ADMIN_PASSWORD=password))
+        app = AppHarness()
+        self.addCleanup(app.stop)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(http_credentials={"username": "admin", "password": password},
+                                    viewport={"width": 320, "height": 750})
+            for name in ("OCP 5.2", "OCP 5.3"):
+                page.request.post(app.base + "/api/releases", form={
+                    "name": name, "branch_cut": "2027-03-31", "references": "OCPSTRAT-4135"})
+            page.goto(app.url)
+            expect(page.locator(".release-card")).to_have_count(2)
+            expect(page.locator("#project-view")).to_be_hidden()
+            page.locator(".release-card").filter(has_text="OCP 5.2").click()
+            expect(page.locator("#release-name")).to_have_text("OCP 5.2")
+            page.reload()
+            expect(page.locator("#release-name")).to_have_text("OCP 5.2")
+            page.get_by_role("link", name="Settings").click()
+            page.locator("#jira-minutes").fill("15")
+            page.locator("#github-minutes").fill("45")
+            page.get_by_role("button", name="Save intervals").click()
+            page.get_by_role("button", name="Pause PR updates for OCP 5.2").click()
+            expect(page.get_by_role("button", name="Resume PR updates for OCP 5.2")).to_be_visible()
+            expect(page.locator("#jira-minutes")).to_have_value("15")
+            expect(page.locator("#github-minutes")).to_have_value("45")
+            self.assertFalse(page.evaluate("document.documentElement.scrollWidth > innerWidth"))
+            page.get_by_role("link", name="All releases").click()
+            first = page.locator(".release-card").filter(has_text="OCP 5.2")
+            expect(first).to_contain_text("PR updates paused")
+            expect(page.locator(".release-card").filter(has_text="OCP 5.3")).not_to_contain_text("paused")
+            first.click()
+            expect(page.locator("#source-freshness")).to_contain_text("PR updates paused")
+            browser.close()
+
     def test_shared_pr_is_visible_on_both_paths_but_counts_once(self):
         github = MockGithub()
         self.addCleanup(github.stop)
@@ -60,6 +96,7 @@ class ReleaseFormTest(unittest.TestCase):
                 "name": "OCP 4.19", "branch_cut": "2026-12-31",
                 "references": "OCPSTRAT-4135\nOCPSTRAT-9"})
             page.goto(app.url)
+            page.locator(".release-card").click()
             entry = page.locator('#section-links [href="#OCPSTRAT-4135"]')
             expect(entry).to_contain_text("100%")
             entry.click()
@@ -99,6 +136,7 @@ class ReleaseFormTest(unittest.TestCase):
             page.request.post(app.base + "/api/releases", form={
                 "name": "OCP 4.19", "branch_cut": "2026-12-31", "references": "OCPSTRAT-4135"})
             page.goto(app.url)
+            page.locator(".release-card").click()
             page.locator("#initiatives .toggle").first.click()
             child = page.locator('[data-key="CNTRLPLANE-1"]')
             expect(child).to_be_visible()

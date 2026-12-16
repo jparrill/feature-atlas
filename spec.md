@@ -120,6 +120,12 @@ CI, conflicts, backports, branch mismatches and stale information.
 
 ### 4.12–4.14. Synchronization, reconciliation and recovery
 
+List releases from saved data before opening a map. Scope every map, deep
+link, manual addition, activity feed and refresh to the chosen release.
+Administrators can change Jira and GitHub intervals independently and pause
+or resume PR updates per release. A pause applies to manual and automatic
+updates, preserves cached PRs and does not interrupt Jira.
+
 Refresh never-synced or stale releases on startup and on open; return prior
 data immediately. Refresh periodically (initially every 20–30 minutes), on
 request and after additions. Configure cadence and freshness independently.

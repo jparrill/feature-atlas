@@ -109,7 +109,26 @@ class IntegrationSettings:
                 finally:
                     temporary.unlink(missing_ok=True)
 
-    def render(self, prefix: str, csrf: str, clients: tuple, *, saved=False, error="") -> bytes:
+    @staticmethod
+    def save_refresh(storage, form):
+        if form["source"] == "schedule":
+            values = []
+            for name in ("jira", "github"):
+                raw = form.get(name + "_minutes", "")
+                if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 1440:
+                    raise ValueError("Enter whole minutes from 1 to 1440 for both intervals.")
+                values.append(int(raw))
+            storage.set_refresh_schedule(*values)
+        else:
+            rid = form.get("release", "")
+            if not re.fullmatch(r"[1-9][0-9]{0,17}", rid) or not storage.get_release(int(rid)):
+                raise ValueError("Select an existing release.")
+            if form.get("action") not in ("pause", "resume"):
+                raise ValueError("Select Pause or Resume.")
+            storage.set_pr_paused(int(rid), form["action"] == "pause")
+
+    def render(self, prefix: str, csrf: str, clients: tuple, *, intervals, releases,
+               saved=False, error="") -> bytes:
         jira_client, github_client = clients
         prefix = escape(prefix)
         site_options = "".join(
@@ -117,16 +136,47 @@ class IntegrationSettings:
             for site in JIRA_SITES
         )
         notice = (f'<p class="error" role="alert">{escape(error)}</p>' if error else
-                  '<p role="status">Settings saved. They will take effect on the next refresh.</p>' if saved else "")
+                  '<p role="status">Settings saved.</p>' if saved else "")
+        rows = []
+        for rel in reversed(releases):
+            paused = rel["pr_paused"]
+            action = "resume" if paused else "pause"
+            name = escape(rel["name"])
+            rows.append(f"""<form class="release-policy" method="post" action="{prefix}/admin/settings">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="source" value="pr_updates">
+<input type="hidden" name="release" value="{rel['id']}">
+<div><a href="{prefix}/?release={rel['id']}">{name}</a>
+<small>Branch Cut · {escape(rel['branch_cut'])}</small></div>
+<span class="policy-state">{'Paused' if paused else 'Enabled'}</span>
+<button type="submit" class="btn" name="action" value="{action}" aria-label="{action.title()} PR updates for {name}">{action.title()}</button>
+</form>""")
+        jira_minutes, github_minutes = (max(1, round(intervals[key] / 60)) for key in ("jira", "github"))
         jira_status = "Token configured" if jira_client.token else "No token configured"
         github_status = "Token configured" if github_client.token else "No token configured"
         return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Integrations · Feature Atlas</title><link rel="stylesheet" href="{prefix}/static/app.css"></head>
-<body><header class="app-header"><a class="brand" href="{prefix}/">Feature Atlas</a></header>
-<main><h1>Settings</h1>
-<p>Save Jira and GitHub separately. Changes apply to all releases. Use read-only credentials.</p>
+<body><header class="app-header"><a class="brand" href="{prefix}/">Feature Atlas</a>
+<a class="btn" href="{prefix}/">All releases</a></header>
+<main class="settings"><h1>Settings</h1>
 {notice}
+<section class="settings-panel" aria-labelledby="schedule-title"><h2 id="schedule-title">Automatic refresh</h2>
+<p>Set the interval for each source across all releases. Manual refresh runs immediately.</p>
+<form method="post" action="{prefix}/admin/settings">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="source" value="schedule">
+<div class="intervals">
+<div class="field"><label for="jira-minutes">Jira issues · minutes</label>
+<input id="jira-minutes" type="number" min="1" max="1440" name="jira_minutes" value="{jira_minutes}" required></div>
+<div class="field"><label for="github-minutes">GitHub PRs · minutes</label>
+<input id="github-minutes" type="number" min="1" max="1440" name="github_minutes" value="{github_minutes}" required></div>
+</div><button class="btn primary" type="submit">Save intervals</button>
+</form></section>
+<section class="settings-panel" aria-labelledby="pr-updates"><h2 id="pr-updates">PR updates by release</h2>
+<p>Pause GitHub lookups, including reviews and CI. Jira keeps refreshing and saved PRs stay visible.</p>
+{''.join(rows) or '<p>Create a release to manage PR updates.</p>'}
+</section>
+<h2>Integrations</h2>
+<p>Save Jira and GitHub separately. Changes apply to all releases. Use read-only credentials.</p>
 <section class="settings-panel" aria-labelledby="jira-settings"><h2 id="jira-settings">Jira</h2><p>{jira_status}</p>
 <form method="post" action="{prefix}/admin/settings">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="source" value="jira">
@@ -149,4 +199,4 @@ class IntegrationSettings:
 <button type="submit" class="btn primary" name="action" value="save">Save GitHub</button>
 <button type="submit" class="btn" name="action" value="reset" formnovalidate>Use GitHub environment settings</button>
 </form></section>
-<p><a href="{prefix}/">Back to release</a></p></main></body></html>""".encode()
+<p><a href="{prefix}/">Back to releases</a></p></main></body></html>""".encode()

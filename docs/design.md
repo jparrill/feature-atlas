@@ -17,6 +17,9 @@ people or planning assumptions. See the [prototype review](../decisions/validate
 
 ## 3. Main flow
 
+Start with a cached release picker. Use the release ID in map links, activity
+queries, refresh requests and manual additions so tabs operate independently.
+
 The user explicitly supplies the release name, Branch Cut, optional freeze
 dates and one or more OCPSTRAT references. Normalize supported keys and URLs,
 deduplicate by key, show field-level errors and persist valid configuration
@@ -99,7 +102,9 @@ mismatches or stale data. Missing information is not a confirmed blocker.
 
 At startup and on open, enqueue never-synced or stale projects. Serve cached
 data immediately. Refresh on a configurable interval (initially 20–30 minutes),
-on request and after scope changes. Serialize refreshes per project and retain
+on request and after scope changes. Administrators can set separate Jira and
+PR intervals and pause GitHub for individual releases. Keep paused PRs visible
+as cached evidence. Serialize refreshes per project and retain
 late additions. Report the real Jira, GitHub and map steps. Update the open
 view when work finishes.
 

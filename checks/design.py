@@ -69,27 +69,18 @@ def run(scenario: str) -> int:
                                 "#release-form button[type=submit]").click()
             wait.until(EC.visibility_of_element_located((By.ID, "project-view")))
 
-        # heading hierarchy: exactly one h1 (page brand is not a heading),
-        # form uses h2, no skipped levels in document order
-        headings = [el.tag_name for el in driver.find_elements(By.TAG_NAME, "h1")]
-        h2 = [el.tag_name for el in driver.find_elements(By.TAG_NAME, "h2")]
-        assert len(headings) == 0 or len(headings) == 1, "multiple/zero h1"
-        assert h2, "no h2 for form/sections"
+        # The release picker, creation form and map are mutually exclusive.
+        headings = [el for el in driver.find_elements(By.TAG_NAME, "h1") if el.is_displayed()]
+        assert len(headings) == 1 and headings[0].text, "expected one visible page heading"
+        if scenario != "release":
+            assert any(el.is_displayed() for el in driver.find_elements(By.TAG_NAME, "h2")), "no map sections"
 
         # every visible input/textarea/button has an accessible name
         controls = [el for el in driver.find_elements(
             By.CSS_SELECTOR, "input, textarea, select, button")
             if el.is_displayed()]
         for el in controls:
-            name = (el.get_attribute("aria-label")
-                    or el.get_attribute("title")
-                    or el.get_attribute("placeholder"))
-            if not name and el.tag_name == "button":
-                name = (el.get_attribute("textContent") or "").strip() or None
-            if not name:
-                label = el.find_elements(By.XPATH,
-                                         "./preceding-sibling::label[1]")
-                name = label[0].text if label else None
+            name = el.accessible_name
             assert name, f"control {el.get_attribute('name') or el.tag_name} " \
                          f"lacks an accessible name"
 

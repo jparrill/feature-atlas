@@ -75,7 +75,7 @@ def run_release() -> int:
         # 1. initial page: #new-project available, form hidden, no data
         new_btn = wait.until(EC.visibility_of_element_located((By.ID, "new-project")))
         assert driver.find_element(By.ID, "project-form").is_displayed() is False
-        assert driver.find_element(By.ID, "empty-state").is_displayed() is True
+        wait_visible(driver, By.ID, "empty-state")
 
         # 2. activate form
         new_btn.click()
@@ -138,6 +138,7 @@ def run_release() -> int:
         _srv.FeatureAtlasHandler.storage = new_storage
         wait_for(harness2.url)
         driver.get(harness2.url)
+        wait_visible(driver, By.CSS_SELECTOR, ".release-card").click()
         view = wait_visible(driver, By.ID, "project-view")
         assert driver.find_element(By.ID, "release-name").text == "OCP 4.19"
         assert "OCPSTRAT-4135" in driver.find_element(By.CSS_SELECTOR,
@@ -316,8 +317,8 @@ def run_pull_requests() -> int:
         # map renders; the discovered PRs are in the DOM (rendered under their
         # story nodes). Locate hypershift#10612 by its canonical link.
         wait_visible(driver, By.ID, "project-view")
-        links = driver.find_elements(By.CSS_SELECTOR,
-                                     "#initiatives a.key[href*='/pull/10612']")
+        links = wait.until(EC.presence_of_all_elements_located(
+            (By.CSS_SELECTOR, "#initiatives a.key[href*='/pull/10612']")))
         assert links, "hypershift#10612 not rendered"
         link = links[0]
         assert "/pull/10612" in link.get_attribute("href")
@@ -708,7 +709,7 @@ def run_mvp() -> int:
         refresh_until(lambda b: next((i["status"] for i in b["items"]
                                       if i["key"] == "OCPSTRAT-4135"),
                                      None) == "Release Pending")
-        driver.get(harness.url)
+        driver.refresh()
         wait_visible(driver, By.ID, "project-view")
         WebDriverWait(driver, 10).until(
             lambda d: "Release Pending" in
@@ -751,6 +752,7 @@ def run_mvp() -> int:
         harness2.httpd.gh_client = gc
         wait_for(harness2.url)
         driver.get(harness2.url)
+        wait_visible(driver, By.CSS_SELECTOR, ".release-card").click()
         wait_visible(driver, By.ID, "project-view")
         assert driver.find_element(By.ID, "release-name").text == "OCP 4.19"
         with urllib.request.urlopen(harness2.base + "/api/projects") as r:

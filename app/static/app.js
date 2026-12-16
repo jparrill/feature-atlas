@@ -2,6 +2,11 @@
   "use strict";
 
   var prefix = window.APP_PREFIX || "";
+  var releaseId = new URLSearchParams(location.search).get("release");
+
+  function releaseUrl(path) {
+    return prefix + path + "?release=" + encodeURIComponent(releaseId);
+  }
 
   function $(sel) { return document.querySelector(sel); }
 
@@ -29,6 +34,8 @@
   }
 
   function showForm() {
+    show($("#load-status"), false);
+    show($("#release-picker"), false);
     show($("#activity"), false);
     show($("#project-form"), true);
     show($("#project-view"), false);
@@ -42,6 +49,31 @@
     if (days < 0) return Math.abs(days) + " days overdue";
     if (days === 0) return "today";
     return days + " days remaining";
+  }
+
+  function renderReleases(releases) {
+    show($("#release-picker"), releases.length > 0);
+    show($("#empty-state"), !releases.length);
+    $("#release-list").innerHTML = releases.map(function (row) {
+      var h = row.header, g = row.progress, sources = row.sync.sources;
+      var jira = sources.jira;
+      var pr = sources.github;
+      var jiraLabel = jira.error ? "Jira incomplete" : {
+        ok: "Jira up to date", stale: "Jira data stale", never: "Jira not checked yet"
+      }[jira.state];
+      var prLabel = pr.state === "paused" ? "PR updates paused" :
+        !pr.configured ? "GitHub not configured" : pr.error ? "PRs incomplete" :
+        pr.state === "ok" ? "PRs up to date" : pr.state === "stale" ? "PR data stale" : "PRs not checked yet";
+      return '<a class="release-card" href="?release=' + row.id + '">' +
+        '<div class="release-title"><h2>' + esc(h.release) + '</h2><span>Open map →</span></div>' +
+        '<div class="release-dates"><span>Branch Cut · ' + esc(h.branch_cut) + '</span><b>' +
+        esc(daysLabel(h.days_remaining)) + '</b></div>' +
+        '<div class="release-progress"><div class="caption">Jira progress</div>' +
+        (g ? branchProgress(g) : '<span>Awaiting discovery</span>') + '</div>' +
+        '<div class="release-sources"><span>' + row.roots + (row.roots === 1 ? " reference" : " references") +
+        '</span><span class="' + (jira.error ? "warn" : "") + '">' + jiraLabel +
+        '</span><span>' + prLabel + '</span></div></a>';
+    }).join("");
   }
 
   var TARGET_LABELS = {
@@ -248,7 +280,7 @@
     if (!root && node.children.length) html += branchProgress(node.progress);
     var prCount = node.pr_total ?? prs.length;
     if (prCount) html += '<span>' + prCount + (prCount === 1 ? " PR" : " PRs") + "</span>";
-    else if (!kind && !node.error && project.sync.sources?.github?.configured !== false &&
+    else if (!kind && !node.error && !project.release.pr_paused && project.sync.sources?.github?.configured !== false &&
              (selected || node.pr_state === "absent")) {
       html += '<span>' + ({absent: "No PRs found", unverified: "PRs not checked",
         unverifiable: "PRs not verified"})[node.pr_state] + "</span>";
@@ -301,6 +333,7 @@
                         merged: "merged", closed: "closed without merging" };
     var html = '<div class="pr-info">';
     html += '<span class="pr-badge">PR</span>';
+    if (project.release.pr_paused) html += '<span class="status">Cached</span>';
     html += '<a class="key" href="' + esc(pr.url || "") + '" target="_blank" rel="noopener">' +
       esc(pr.repo) + "#" + esc(pr.number) + "</a>";
     html += '<span class="title">' + esc(pr.title || "") + "</span>";
@@ -385,6 +418,8 @@
       return;
     }
     show($("#project-view"), true);
+    show($("#all-releases"), true);
+    document.title = data.release.name + " · Feature Atlas";
     var h = data.header;
     $("#release-name").textContent = h.release;
     $("#m-branch-cut").textContent = h.branch_cut || "—";
@@ -475,6 +510,8 @@
 
   function freshnessLabel(name, src) {
     if (!src) return "";
+    if (src.state === "paused") return "GitHub · PR updates paused" +
+      (src.last_ok_at ? " · Cached as of " + new Date(src.last_ok_at).toLocaleString("en-GB") : "");
     if (src.configured === false) return name + " · Not configured";
     var bits = [name];
     if (src.last_ok_at) {
@@ -501,7 +538,8 @@
     ["jira", "github"].forEach(function (id) {
       if (!src[id]) return;
       var name = id === "jira" ? "Jira" : "GitHub";
-      var status = src[id].configured === false ? "disabled" : src[id].error ? "error" : src[id].state;
+      var status = src[id].state === "paused" ? "paused" :
+        src[id].configured === false ? "disabled" : src[id].error ? "error" : src[id].state;
       parts.push('<span data-state="' + esc(status) + '">' + esc(freshnessLabel(name, src[id])) + "</span>");
     });
     el.innerHTML = parts.join("");
@@ -511,9 +549,11 @@
   var running = false;
   var timer, generation = 0;
   var stepLabels = {running: "Running", pending: "Pending", done: "Done",
-    partial: "Incomplete", failed: "Error", disabled: "Not configured", blocked: "No data"};
+    partial: "Incomplete", failed: "Error", disabled: "Not configured", blocked: "No data",
+    skipped: "Not due", paused: "Paused"};
 
   function stepLabel(id, step) {
+    if (step.state === "skipped" || step.state === "paused") return id === "jira" ? "Jira issues" : "GitHub PRs";
     if (id === "jira") {
       if (step.detail === "account") return "Checking Jira access";
       if (step.key) return "Reading Jira · " + step.key;
@@ -561,14 +601,15 @@
     var ticket = ++generation;
     timer = setTimeout(async function () {
       try {
-        if (document.hidden || (!pending && $("#project-view").hidden)) return;
-        var response = await fetch(prefix + "/api/activity", {cache: "no-store"});
+        if (document.hidden || !releaseId || (pending && !$("#project-form").hidden) ||
+            (!pending && $("#project-view").hidden)) return;
+        var response = await fetch(releaseUrl("/api/activity"), {cache: "no-store"});
         if (!response.ok) throw new Error();
         var steps = await response.json();
         if (ticket !== generation || (!pending && $("#project-view").hidden)) return;
         renderActivity(steps);
         if (pending || running) return;
-        response = await fetch(prefix + "/api/projects?cached=1", {cache: "no-store"});
+        response = await fetch(releaseUrl("/api/projects") + "&cached=1", {cache: "no-store"});
         if (!response.ok) return;
         var data = await response.json();
         if (ticket === generation && !$("#project-view").hidden &&
@@ -597,7 +638,7 @@
     show(panel, true);
     schedule(250);
     try {
-      var response = await fetch(prefix + path, {
+      var response = await fetch(form === $("#release-form") ? prefix + path + "?background=1" : releaseUrl(path), {
         method: "POST", body: form ? new URLSearchParams(new FormData(form)) : null
       });
       var data = await response.json();
@@ -609,7 +650,9 @@
       if (form === $("#add-ref-form")) form.elements.reference.value = "";
       if (form === $("#release-form")) {
         openState.clear();
-        history.replaceState(null, "", location.pathname + location.search);
+        releaseId = String(data.release.id);
+        history.replaceState(null, "", "?release=" + releaseId);
+        form.reset();
       }
       render(data);
     } catch (_) {
@@ -669,13 +712,31 @@
       submit("/api/add-reference", ev.target);
     });
     wireToggle();
-    fetch(prefix + "/api/projects", {cache: "no-store"})
-      .then(function (r) { return r.json(); })
+    // Older shared links only contained an initiative fragment.
+    var legacyLink = releaseId === null && /^#(?:map|[A-Z][A-Z0-9]+-\d+)$/.test(location.hash);
+    var listing = releaseId === null && !legacyLink;
+    var url = listing ? prefix + "/api/releases" :
+      legacyLink ? prefix + "/api/projects" : releaseUrl("/api/projects");
+    fetch(url, {cache: "no-store"})
+      .then(function (r) {
+        if (!r.ok) throw new Error();
+        return r.json();
+      })
       .then(function (data) {
-        if ($("#project-form").hidden) render(data);
+        if (!$("#project-form").hidden) return;
+        show($("#load-status"), false);
+        if (listing) return renderReleases(data.releases);
+        if (legacyLink && data.release) {
+          releaseId = String(data.release.id);
+          history.replaceState(null, "", "?release=" + releaseId + location.hash);
+        }
+        render(data);
         schedule(0);
       })
-      .catch(function () { $("#empty-state p").textContent = "Could not load the project."; });
+      .catch(function () {
+        $("#load-status").textContent = listing ? "Could not load releases." : "Could not open this release.";
+        show($("#all-releases"), !listing);
+      });
     document.addEventListener("visibilitychange", function () {
       if (!document.hidden) schedule(0);
     });

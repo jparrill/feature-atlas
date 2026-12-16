@@ -36,12 +36,17 @@ the server with their original paths.
 | Relative path | Purpose |
 |---|---|
 | `GET api/status` | Version, path, release count, source configuration flags and server time. |
-| `GET api/projects` | Open the current project; stale data can trigger a background refresh. |
-| `GET api/projects?cached=1` | Read the saved map without starting a refresh. |
-| `GET api/activity` | Read current or most recent Jira, GitHub and map steps without starting work. |
-| `POST api/releases` | Save a release and start discovery. |
-| `POST api/add-reference` | Extend the current release and refresh. |
-| `POST api/retry` | Request a manual refresh. |
+| `GET api/releases` | List saved release IDs and summaries without starting discovery. |
+| `GET api/projects?release=ID` | Open a release; stale data can trigger a background refresh. |
+| `GET api/projects?release=ID&cached=1` | Read its saved map without starting a refresh. |
+| `GET api/activity?release=ID` | Read its current or most recent Jira, GitHub and map steps. |
+| `POST api/releases` | Save a release and start discovery. Use `?background=1` to return immediately; `pause_prs=1` in the form starts with GitHub paused. |
+| `POST api/add-reference?release=ID` | Extend the selected release and refresh. |
+| `POST api/retry?release=ID` | Request a manual refresh for the selected release. |
+
+Use the numeric ID returned by `GET api/releases`. Legacy reads without an
+ID select the newest release. Retry and scope changes require an explicit ID
+when there is more than one release.
 
 ## Integration settings
 
@@ -77,7 +82,13 @@ the environment also supports an operator-supplied endpoint.
 
 ## Refresh and recovery
 
-`FA_REFRESH_CADENCE` sets the periodic interval in seconds (default `1500`).
+`FA_REFRESH_CADENCE` sets both default intervals in seconds (default `1500`).
+Saving **Automatic refresh** overrides these defaults in SQLite. The scheduler
+checks the elapsed time since each source finished, separately for each release.
+PR-only passes use the saved Jira graph. Jira-only passes preserve PR evidence.
+Pausing PR updates excludes GitHub from scheduling and freshness requirements;
+an in-flight lookup may finish, but the interrupted batch is discarded.
+Existing releases start with PR updates enabled after the database upgrade.
 `FA_FRESH_WINDOW` controls the age at which opening a project or starting the
 service triggers a refresh (default `3600`). The scheduler and manual actions
 share a per-project coordinator. An addition arriving during discovery can

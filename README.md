@@ -18,11 +18,12 @@ mkdir -p "$FA_DATA_DIR"
 python3 -m app.server
 ```
 
-Open [localhost:8080](http://localhost:8080/). Configure read-only Jira and
-GitHub access using the [operations guide](docs/operations.md). Select
-**New release**, enter a release name and Branch Cut date, and paste one
-reference per line. See the [user guide](docs/user-guide.md) for navigation,
-filters and how to interpret incomplete results.
+Open [localhost:8080](http://localhost:8080/) and choose a saved release or
+select **New release**, enter a name and Branch Cut date, and paste one
+reference per line. **Settings** manages read-only access, independent Jira
+and GitHub refresh intervals and per-release PR updates. See the
+[operations guide](docs/operations.md) for setup and the
+[user guide](docs/user-guide.md) for navigation, filters and partial results.
 
 ## Verify offline
 

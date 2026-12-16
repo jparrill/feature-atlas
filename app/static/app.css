@@ -46,7 +46,7 @@ h3 { font-size: 1rem; }
   margin-bottom: 1rem;
 }
 .brand { color: var(--ink); font-size: 1.45rem; font-weight: 800; letter-spacing: -.04em; text-decoration: none; }
-.header-actions a { color: var(--accent); border: none; background: none; text-decoration: underline; padding-inline: 0; }
+.header-actions { gap: .5rem; }
 .btn, input, textarea, select {
   background: var(--bg);
   color: inherit;
@@ -57,7 +57,7 @@ h3 { font-size: 1rem; }
   width: 100%;
   min-width: 0;
 }
-.btn { background: var(--panel); font-size: .84rem; padding: .4rem .75rem; width: auto; font-weight: 600; }
+.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; background: var(--panel); font-size: .84rem; padding: .4rem .75rem; width: auto; font-weight: 600; }
 .btn.primary { color: var(--accent); border-color: var(--accent); }
 .btn:hover:not(:disabled), .toggle:hover { background: #303955; color: white; }
 .btn:disabled { opacity: .7; cursor: wait; }
@@ -73,6 +73,33 @@ h3 { font-size: 1rem; }
 .field label { display: block; font-weight: 600; margin-bottom: .25rem; }
 .error { color: var(--red); margin: .25rem 0; }
 .settings-panel .btn { margin: .25rem .25rem .25rem 0; }
+.settings, #release-picker { margin: 2rem auto; }
+.settings { max-width: 45rem; }
+.settings-panel p, .settings > p, #release-picker > p { color: var(--muted); }
+.settings > [role=status] { color: var(--green); }
+.settings > .error { color: var(--red); }
+.intervals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0 1rem; }
+.release-policy { border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: .75rem; padding: .65rem 0; }
+.release-policy a { font-weight: 700; }
+.release-policy small { display: block; color: var(--muted); }
+.policy-state { font-size: .8rem; color: var(--green); }
+.release-policy:has([value=resume]) .policy-state, #source-freshness [data-state=paused] { color: var(--amber); }
+.pause-option { display: flex; gap: .5rem; align-items: center; margin: 0 0 1rem; cursor: pointer; }
+.pause-option input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
+#release-picker { max-width: 72rem; }
+#release-list { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); }
+.release-card { display: grid; gap: 1rem; padding: clamp(1rem, 2vw, 1.5rem); background: var(--panel); border: 1px solid var(--edge); border-radius: .6rem; color: var(--ink); text-decoration: none; }
+.release-card:hover { border-color: var(--accent); background: #282e45; }
+.release-title, .release-dates, .release-sources { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem 1rem; }
+.release-title, .release-dates { justify-content: space-between; }
+.release-title h2 { margin: 0; font-size: 1.4rem; }
+.release-title span { font-weight: 650; color: var(--accent); }
+.release-dates, .release-sources { font-size: .83rem; color: var(--muted); }
+.release-dates b, .release-sources .warn { color: var(--amber); }
+.release-progress .ratio { color: var(--green); font-weight: 700; }
+.release-progress .caption { margin-bottom: .25rem; }
+.release-sources { border-top: 1px solid var(--line); padding-top: .8rem; }
+.release-sources span:first-child { margin-right: auto; }
 
 /* The overview and every initiative share the same release navigation. */
 #project-view { display: grid; grid-template-columns: clamp(14rem, 18vw, 18rem) minmax(0, 1fr); gap: 2vw; }
@@ -238,4 +265,10 @@ a.title:hover { color: var(--accent); text-decoration: underline; }
   .subtree .issue-row:not(:has(.toggle)) { display: block; padding-left: .4rem; }
   .participants { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
   .pr-node { gap: .5rem; }
+}
+@media (max-width: 30rem) {
+  .header-actions { width: 100%; }
+  .header-actions .btn { flex: auto; }
+  .release-policy { grid-template-columns: 1fr auto; }
+  .release-policy .btn { grid-column: 2; grid-row: 1 / 3; }
 }

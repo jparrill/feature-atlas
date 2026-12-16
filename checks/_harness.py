@@ -52,6 +52,7 @@ class AppHarness:
 
     def stop(self):
         self.httpd.shutdown()
+        self.httpd.server_close()
         self.httpd.storage.close()
         for key, val in self.saved.items():
             if val is None:

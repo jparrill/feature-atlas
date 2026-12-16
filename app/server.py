@@ -8,6 +8,12 @@ normalized to "/...".
 
 from __future__ import annotations
 
+import socket
+
+if __name__ == "__main__":
+    # Queue early proxy connections while imports and SQLite startup finish.
+    listener = socket.create_server(("0.0.0.0", 8080))
+
 import datetime
 import json
 import logging
@@ -885,7 +891,7 @@ class _Scheduler:
 
 
 def make_server(host: str = "0.0.0.0", port: int = 8080,
-                start_scheduler: bool = True) -> ThreadingHTTPServer:
+                start_scheduler: bool = True, *, listener: socket.socket | None = None) -> ThreadingHTTPServer:
     prefix = normalize_prefix(os.environ.get("FACTORY_APP_PATH"))
     data_dir = os.environ.get("FA_DATA_DIR") or DEFAULT_DB
     os.makedirs(data_dir, exist_ok=True)
@@ -898,7 +904,15 @@ def make_server(host: str = "0.0.0.0", port: int = 8080,
     FeatureAtlasHandler.gh_client = gh_client
     coordinator = RefreshCoordinator(storage)
     FeatureAtlasHandler.coordinator = coordinator
-    server = ThreadingHTTPServer((host, port), FeatureAtlasHandler)
+    if listener is None:
+        server = ThreadingHTTPServer((host, port), FeatureAtlasHandler)
+    else:
+        address = listener.getsockname()
+        server = ThreadingHTTPServer(address, FeatureAtlasHandler, bind_and_activate=False)
+        server.socket.close()
+        server.socket = listener
+        server.server_name = socket.getfqdn(address[0])
+        server.server_port = address[1]
     server.storage = storage  # exposed for tests/gates
     server.coordinator = coordinator
     if start_scheduler:
@@ -915,10 +929,10 @@ def make_server(host: str = "0.0.0.0", port: int = 8080,
     return server
 
 
-def main():
+def main(listener=None):
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    server = make_server()
+    server = make_server(listener=listener)
     log.info("Feature Atlas listening on 0.0.0.0:%s prefix=%r",
              server.server_address[1], FeatureAtlasHandler.prefix)
     try:
@@ -932,4 +946,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with listener:
+        main(listener)

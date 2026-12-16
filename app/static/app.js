@@ -193,8 +193,8 @@
 
   // Builds one issue row. `node` comes from the map API; `depth` indents the
   // row. The canonical link is always present, independent of expansion.
-  function issueRow(node, depth, kind) {
-    var li = document.createElement("li");
+  function issueRow(node, depth, kind, existing) {
+    var li = existing || document.createElement("li");
     li.className = "node" + (node.manual ? " manual" : "");
     li.dataset.key = node.key;
     var pad = ' style="padding-left:' + (depth * 1.25) + 'rem"';
@@ -338,7 +338,10 @@
 
     var state = $("#sync-state");
     var ul = $("#initiatives");
-    ul.textContent = "";
+    var initiatives = data.map && data.map.initiatives;
+    if (!initiatives || !initiatives.length ||
+        ["syncing", "stale", "partial"].indexOf(data.sync.state) !== -1)
+      ul.textContent = "";
     state.classList.remove("error");
     show($("#retry-sync"), false);
     show($("#manual-refresh"), true);
@@ -376,12 +379,16 @@
       state.classList.add("error");
     } else {
       state.textContent = "Mapa disponible";
-      if (data.map && data.map.initiatives && data.map.initiatives.length) {
-        data.map.initiatives.forEach(function (init) {
-          var row = issueRow(init, 0, null);
-          ul.appendChild(row);
+      if (initiatives && initiatives.length) {
+        initiatives.forEach(function (init, index) {
+          var current = ul.children[index];
+          var existing = current && current.dataset.key === init.key ? current : null;
+          var row = issueRow(init, 0, null, existing);
+          if (!current) ul.appendChild(row);
+          else if (!existing) ul.replaceChild(row, current);
           renderSubtree(init, row, 0);
         });
+        while (ul.children.length > initiatives.length) ul.lastElementChild.remove();
       } else {
         data.items.forEach(function (i) {
           var li = document.createElement("li");

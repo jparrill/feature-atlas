@@ -1,0 +1,14 @@
+version: 1
+containerfile: Containerfile
+container_port: 8080
+data_path: /var/lib/feature-atlas
+api_check: api/status
+project_path: true
+smoke:
+  - action: visible
+    selector: "#new-project"
+  - action: click
+    selector: "#new-project"
+  - action: text
+    selector: "#project-form-title"
+    value: New release

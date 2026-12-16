@@ -8,7 +8,9 @@ Each issue may define: ``summary``, ``status``, ``type``, ``parent``
 (formal hierarchy parent key), ``links`` (list of ``{key,name,outgoing}``)
 and ``target_versions`` (list of release names; omit the key entirely to
 model "field absent from the response", which the app treats as
-unverifiable, not empty).
+unverifiable, not empty). It may also define ``dev_links``: a list of
+``{"repo": "owner/name", "number": 123}`` representing Jira development
+links to GitHub pull requests (spec §4.5, source 3).
 
 Each instance owns its own data, so gates can run independent sources.
 """
@@ -113,6 +115,12 @@ class MockJira:
                 if "target_versions" in issue:
                     fields["customfield_10855"] = [
                         {"name": v} for v in issue["target_versions"]
+                    ]
+                if "dev_links" in issue:
+                    # Jira development links: explicit references to PRs.
+                    fields["customfield_10212"] = [
+                        {"repo": ln["repo"], "number": ln["number"]}
+                        for ln in issue["dev_links"]
                     ]
                 self._send_json(200, {
                     "id": key,

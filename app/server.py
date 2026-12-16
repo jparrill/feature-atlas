@@ -19,7 +19,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from app import jira, release, scope
+from app import github, jira, pr as prmod, release, scope
 from app.storage import Storage
 
 log = logging.getLogger("feature-atlas")
@@ -45,10 +45,12 @@ def today_str() -> str:
 
 
 def build_project_data(release_row: dict | None, items: list[dict],
-                       map_data: dict | None = None, counts: dict | None = None) -> dict:
+                       map_data: dict | None = None, counts: dict | None = None,
+                       pr_counts: dict | None = None) -> dict:
     if release_row is None:
         return {"release": None, "header": None, "items": [],
-                "map": None, "counts": None, "sync": {"state": "idle"}}
+                "map": None, "counts": None, "pr_counts": None,
+                "sync": {"state": "idle"}}
     header = release.project_header(release_row, today=today_str())
     errors = [i for i in items if i.get("error")]
     ok = [i for i in items if not i.get("error")]
@@ -66,6 +68,7 @@ def build_project_data(release_row: dict | None, items: list[dict],
         "items": items,
         "map": map_data,
         "counts": counts,
+        "pr_counts": pr_counts,
         "sync": {"state": state,
                  "synced_at": next((i["synced_at"] for i in items if i.get("synced_at")), None)},
     }
@@ -83,8 +86,80 @@ def now_iso() -> str:
     return datetime.datetime.now(datetime.UTC).isoformat()
 
 
+def _collect_scope_issues(discovery: dict) -> list[str]:
+    """All issue keys in the discovery (scope + related), for PR discovery."""
+    return list(discovery["issues"].keys())
+
+
+def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
+                 discovery: dict, keys: list[str]) -> tuple[dict, dict, dict]:
+    """Discover PRs for the scope using Jira dev links + text search.
+
+    Returns ``(prs, associations, coverage)``:
+
+    * ``prs``: ``{"repo#number": pr_dict}`` enriched with review/CI/conflict.
+    * ``associations``: ``{key: [{"repo","number","provenance"}]}``.
+    * ``coverage``: ``{key: {"complete": bool}}`` — False when any query for
+      the scope was limited/failed, so absence is never presented as
+      confirmed.
+
+    A missing or failed GitHub client yields no PRs but marks every key
+    ``unverifiable`` (coverage False) when the client exists, or leaves
+    coverage empty (never queried) when it does not.
+    """
+    if gh_client is None or not gh_client.api_url:
+        return {}, {}, {}
+    # Collect dev links from discovered issues.
+    dev_links: dict[str, list[dict]] = {}
+    for key, issue in discovery["issues"].items():
+        for ln in issue.get("dev_links") or []:
+            dev_links.setdefault(key, []).append(ln)
+    # Search for PRs referencing each scope key.
+    prs: dict[str, dict] = {}
+    complete_all = True
+    for key in keys:
+        try:
+            found, complete = gh_client.search_prs(key)
+        except github.GithubError:
+            found, complete = [], False
+        if not complete:
+            complete_all = False
+        for p in found:
+            prs[f"{p['repo']}#{p['number']}"] = p
+    # Also fetch PRs referenced by dev links (they may not match text search).
+    for key, links in dev_links.items():
+        for ln in links:
+            ident = f"{ln['repo']}#{ln['number']}"
+            if ident not in prs:
+                try:
+                    p = gh_client.fetch_pr(ln["repo"], ln["number"])
+                except github.GithubError:
+                    p = None
+                if p:
+                    prs[ident] = p
+    # Enrich each PR with review/CI/conflict (bounded, per-PR).
+    enriched: dict[str, dict] = {}
+    for ident, p in prs.items():
+        try:
+            full = gh_client.full(p["repo"], p["number"])
+        except github.GithubError:
+            full = dict(p)
+            full["checks"] = None
+            full["review"] = None
+            full["conflict"] = github._conflict(p.get("mergeable"),
+                                                p.get("mergeable_state"))
+        enriched[ident] = full or dict(p)
+    # One logical association per (key, repo, number); multiple evidences
+    # (dev link + text) merge without losing provenance.
+    associations = prmod.build_associations(list(enriched.values()),
+                                            dev_links, keys)
+    coverage = {k: {"complete": complete_all} for k in keys}
+    return enriched, associations, coverage
+
+
 def refresh_project(storage: Storage, jira_client: jira.JiraClient,
-                    release_id: int) -> dict:
+                    release_id: int, gh_client: github.GithubClient | None =
+                    None) -> dict:
     """Run Jira discovery for the release's scope and persist the results.
 
     Roots are the initial references plus every manual addition; manual
@@ -107,8 +182,16 @@ def refresh_project(storage: Storage, jira_client: jira.JiraClient,
                              manual=[m["key"] for m in manual])
     map_data = scope.build_map(discovery, sc, rel["name"])
     counts = scope.scope_counts(map_data)
+    # Discover PRs (Jira dev links + exact text references) and attach them.
+    gh_client = gh_client if gh_client is not None \
+        else getattr(FeatureAtlasHandler, "gh_client", None)
+    prs, associations, coverage = discover_prs(storage, gh_client,
+                                               discovery,
+                                               list(discovery["issues"].keys()))
+    map_data = prmod.attach_prs(map_data, prs, associations, coverage)
+    pr_counts = prmod.pr_counts(map_data)
     return build_project_data(rel, storage.sync_items(release_id),
-                              map_data, counts)
+                              map_data, counts, pr_counts)
 
 
 PAGE = """<!doctype html>
@@ -214,6 +297,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
     prefix = ""
     storage: Storage | None = None
     jira_client: jira.JiraClient | None = None
+    gh_client: github.GithubClient | None = None
     sync_lock = threading.Lock()
 
     # --- routing -------------------------------------------------------
@@ -317,8 +401,15 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
                                  manual=[m["key"] for m in manual])
         map_data = scope.build_map(discovery, sc, rel["name"])
         counts = scope.scope_counts(map_data)
+        gh_client = self.gh_client
+        prs, associations, coverage = discover_prs(
+            self.storage, gh_client, discovery,
+            list(discovery["issues"].keys()))
+        map_data = prmod.attach_prs(map_data, prs, associations, coverage)
+        pr_counts = prmod.pr_counts(map_data)
         self._json(200, build_project_data(
-            rel, self.storage.sync_items(rel["id"]), map_data, counts))
+            rel, self.storage.sync_items(rel["id"]), map_data, counts,
+            pr_counts))
 
     def _read_form(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
@@ -382,6 +473,7 @@ def make_server(host: str = "0.0.0.0", port: int = 8080) -> ThreadingHTTPServer:
     FeatureAtlasHandler.prefix = prefix
     FeatureAtlasHandler.storage = storage
     FeatureAtlasHandler.jira_client = jira.JiraClient()
+    FeatureAtlasHandler.gh_client = github.GithubClient()
     server = ThreadingHTTPServer((host, port), FeatureAtlasHandler)
     server.storage = storage  # exposed for tests/gates
     return server

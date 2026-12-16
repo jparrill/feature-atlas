@@ -120,7 +120,7 @@ def _issue_payload(client: Callable[[str], Mapping], key: str) -> dict:
     except Exception as exc:  # noqa: BLE001 - discovery must never lose the config
         return {"key": key, "title": None, "status": None, "type": None,
                 "url": None, "error": str(exc), "parent": None,
-                "links": [], "target_versions": None}
+                "links": [], "target_versions": None, "dev_links": []}
     links = []
     for ln in data.get("links", []) or []:
         links.append({
@@ -138,6 +138,7 @@ def _issue_payload(client: Callable[[str], Mapping], key: str) -> dict:
         "parent": data.get("parent"),
         "links": links,
         "target_versions": data.get("target_versions"),
+        "dev_links": data.get("dev_links") or [],
     }
 
 

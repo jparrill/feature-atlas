@@ -5,8 +5,9 @@ de OpenShift a partir de referencias de Jira.
 
 ## Estado
 
-Primer recorrido ejecutable (release-project): crear y recuperar una release
-con su calendario y descubrimiento inicial de iniciativas.
+Primer recorrido ejecutable: crear y recuperar una release con su calendario,
+descubrimiento del alcance Jira e integración de GitHub (PRs asociados, su
+estado, procedencia y cobertura).
 
 ## Puesta en marcha
 
@@ -27,14 +28,15 @@ make test    # ejecuta la suite de tests
 
 ## Gates
 
-Los gates se ejecutan desde la raíz del repositorio:
+Los gates se ejecutan desde la raíz del repositorio. El escenario
+`pull-requests` cubre la integración de GitHub (TQ-0004):
 
 | Gate | Comando |
 |---|---|
-| unit | `python3 -m unittest tests.test_release` |
-| integration | `python3 -m unittest tests.test_release_http` |
+| unit | `python3 -m unittest tests.test_pr_associations` |
+| integration | `python3 -m unittest tests.test_github_http` |
 | build | `make build` |
 | deploy | `python3 -m checks.deploy` |
-| e2e | `python3 -m checks.browser release` |
-| functional | `python3 -m checks.functional release` |
-| design | `python3 -m checks.design release` |
+| e2e | `python3 -m checks.browser pull-requests` |
+| functional | `python3 -m checks.functional pull-requests` |
+| design | `python3 -m checks.design pull-requests` |

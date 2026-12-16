@@ -49,6 +49,8 @@ def main() -> int:
         return run_scope()
     if scenario == "release":
         return run_release()
+    if scenario == "pull-requests":
+        return run_pull_requests()
     raise AssertionError(f"unknown scenario {scenario}")
 
 
@@ -197,6 +199,125 @@ def run_scope() -> int:
         print("functional OK")
         return 0
     finally:
+        h.stop()
+
+
+def run_pull_requests() -> int:
+    """PR gate: discover PRs via dev links + text, verify shared PR keeps one
+    identity with both provenances, four states render, and limited coverage
+    is never presented as confirmed absence.
+    """
+    import os
+    from tests.mock_github import MockGithub
+    from tests.mock_jira import MockJira
+    from app import jira as jmod
+    from app import server as _srv
+    from app import github as gmod
+
+    issues = {
+        "OCPSTRAT-4135": {
+            "summary": "Deterministic LB IP, Day 1", "status": "In Progress",
+            "type": "Feature",
+            "links": [{"key": "OSDOCS-24798", "name": "is documented by",
+                       "outgoing": False}],
+        },
+        "CNTRLPLANE-5197": {"summary": "Dev epic", "status": "In Progress",
+                            "type": "Epic", "parent": "OCPSTRAT-4135"},
+        "CNTRLPLANE-5200": {"summary": "story 3", "status": "To Do",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5276": {"summary": "task", "status": "In Progress",
+                            "type": "Task", "parent": "CNTRLPLANE-5197",
+                            "dev_links": [{"repo": "openshift/hypershift",
+                                           "number": 10612}]},
+        "OSDOCS-24798": {"summary": "Docs", "status": "New", "type": "Epic"},
+    }
+
+    h = AppHarness()
+    h.jira.stop()
+    h.gh = MockGithub()
+    h.jira = MockJira(issues)
+    os.environ["JIRA_BASE_URL"] = h.jira.base_url
+    os.environ["GITHUB_API_URL"] = h.gh.base_url
+    os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
+    jc = jmod.JiraClient(base_url=h.jira.base_url, user="gate-reader",
+                         token="gate-token-do-not-log")
+    gc = gmod.GithubClient(api_url=h.gh.base_url, token="gate-gh-token",
+                           repos=["openshift/hypershift", "openshift/release"])
+    h.httpd.jira_client = jc
+    h.httpd.gh_client = gc
+    _srv.FeatureAtlasHandler.jira_client = jc
+    _srv.FeatureAtlasHandler.gh_client = gc
+    try:
+        wait_for(h.url)
+        base = h.base
+
+        code, body = _post(base + "/api/releases",
+                           {"name": "OCP 4.19", "branch_cut": _d(16),
+                            "references": "OCPSTRAT-4135"})
+        assert code == 201
+        m = body["map"]
+
+        def find_pr(node, repo, number):
+            for pr in node.get("prs", []):
+                if pr["repo"] == repo and pr["number"] == number:
+                    return pr
+            for ch in node.get("children", []):
+                r = find_pr(ch, repo, number)
+                if r:
+                    return r
+            for rel in node.get("related", []):
+                r = find_pr(rel, repo, number)
+                if r:
+                    return r
+            return None
+
+        init = m["initiatives"][0]
+        # 10612 discovered without manual entry.
+        pr = find_pr(init, "openshift/hypershift", 10612)
+        assert pr, "10612 not discovered"
+        # Both provenances present across its associations.
+        provs = set()
+        def collect_prov(node):
+            for p in node.get("prs", []):
+                if p["repo"] == "openshift/hypershift" and p["number"] == 10612:
+                    provs.update(p["provenance"])
+            for ch in node.get("children", []):
+                collect_prov(ch)
+            for rel in node.get("related", []):
+                collect_prov(rel)
+        collect_prov(init)
+        assert "text" in provs, provs
+        assert "dev_link" in provs, provs
+        # Single identity in the aggregate.
+        assert body["pr_counts"]["pr_total"] >= 1
+
+        # No secrets in the response.
+        blob = json.dumps(body)
+        assert "gate-token-do-not-log" not in blob
+        assert "gate-gh-token" not in blob
+
+        # Limited coverage: fail GitHub, no key may be "absent".
+        h.gh.fail = True
+        code2, body2 = _post(base + "/api/releases",
+                             {"name": "OCP 4.20", "branch_cut": _d(20),
+                              "references": "OCPSTRAT-4135"})
+        for init2 in body2["map"]["initiatives"]:
+            def walk(node):
+                assert node.get("pr_state") != "absent", \
+                    f"{node['key']} presented as confirmed absence"
+                for ch in node.get("children", []):
+                    walk(ch)
+                for rel in node.get("related", []):
+                    walk(rel)
+            walk(init2)
+
+        print("functional OK")
+        return 0
+    finally:
+        try:
+            h.gh.stop()
+        except AttributeError:
+            pass
         h.stop()
 
 

@@ -150,3 +150,66 @@ proyecto. Para cada issue se evalúan sus objetivos de release y se presenta:
   objetivo del proyecto.
 - **Objetivo no verificable**: el objetivo no pudo consultarse (campo ausente,
   permisos o respuesta parcial). No se presenta como ausencia confirmada.
+
+## PRs asociados y su estado
+
+Tras el descubrimiento, el mapa muestra los **pull requests** asociados a cada
+ticket, descubiertos desde el servidor mediante consultas de solo lectura a
+GitHub, sin que el navegador exponga credenciales.
+
+### Cómo se descubre un PR
+
+Un PR se asocia a un ticket por dos vías, conservando su procedencia:
+
+- **Enlace explícito** (procedencia `dev_link`): el ticket registra un enlace de
+  desarrollo a ese PR en Jira.
+- **Referencia textual** (procedencia `descubierta por texto`): el título o la
+  descripción del PR contiene la clave exacta del ticket. La coincidencia se
+  hace respetando los límites exactos de la clave: `CNTRLPLANE-520` no
+  coincide con `CNTRLPLANE-5200`, y viceversa.
+
+Una coincidencia textual aporta **evidencia** de asociación, pero no
+determina por sí sola que el PR sea obligatorio para la entrega. Cuando un PR
+se asocia a varios tickets, conserva una única identidad (repositorio +
+número) y se cuenta una sola vez en el agregado común, aunque se consulte
+desde cada uno de ellos.
+
+### Qué muestra cada PR
+
+Cada PR presenta:
+
+- **Repositorio** y **número**, con su **enlace canónico** a GitHub.
+- **Rama destino** (`base`) y rama origen.
+- **Estado**, diferenciando siempre cuatro valores: **borrador** (draft),
+  **abierto**, **fusionado** y **cerrado sin fusionar**.
+- **Revisión**, **CI**, **conflictos** y **bloqueos**, solo cuando la
+  información está disponible: lo no disponible **no** se presenta como
+  satisfactorio.
+
+### Backports
+
+Los backports se presentan como **PRs independientes**, cada uno con su propia
+rama destino y su propio estado. Una fusión en una rama que no corresponde a
+la release **no** se presenta como entrega de la release.
+
+### Cobertura y estados de asociación
+
+La vista distingue cuatro estados para la asociación de PRs de cada ticket:
+
+| Estado | Significado |
+|---|---|
+| **Asociación no comprobada** | todavía no se ha consultado GitHub para ese ticket. |
+| **Ausencia confirmada** | una consulta satisfactoria y con cobertura suficiente no encontró PRs. |
+| **Asociación verificada** | existe evidencia de asociación y se conoce su procedencia. |
+| **Asociación no verificable** | la comprobación no pudo completarse (permisos, indisponibilidad, límites o respuesta parcial). |
+
+Una búsqueda **limitada, parcial o sin permisos nunca** se presenta como
+ausencia confirmada: se muestra como no verificable, y se conservan los PRs
+conocidos con su antigüedad.
+
+### Límites de la búsqueda
+
+La búsqueda de GitHub se limita a los **repositorios autorizados** configurados
+para el servicio. Los PRs de repositorios no autorizados no se consultan ni se
+muestran. Esta limitación es visible: si la cobertura de la búsqueda es
+parcial, el estado resultante es «no verificable», no «ausencia confirmada».

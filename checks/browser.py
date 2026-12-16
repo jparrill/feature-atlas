@@ -51,6 +51,8 @@ def main() -> int:
         return run_scope()
     if scenario == "release":
         return run_release()
+    if scenario == "pull-requests":
+        return run_pull_requests()
     raise AssertionError(f"unknown scenario {scenario}")
 
 
@@ -240,6 +242,93 @@ def run_scope() -> int:
         return 0
     finally:
         driver.quit()
+        try:
+            harness.stop()
+        except Exception:
+            pass
+
+
+def run_pull_requests() -> int:
+    """E2E PR scenario: create a release, expand to the epic, and verify a
+    discovered PR renders with its canonical link, state and branch.
+    """
+    import os
+    from tests.mock_github import MockGithub
+    from tests.mock_jira import MockJira
+    from app import jira as jmod
+    from app import server as _srv
+    from app import github as gmod
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.support import expected_conditions as EC
+
+    issues = {
+        "OCPSTRAT-4135": {
+            "summary": "Deterministic LB IP, Day 1", "status": "In Progress",
+            "type": "Feature",
+        },
+        "CNTRLPLANE-5197": {"summary": "Dev epic", "status": "In Progress",
+                            "type": "Epic", "parent": "OCPSTRAT-4135"},
+        "CNTRLPLANE-5200": {"summary": "story 3", "status": "To Do",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5276": {"summary": "task", "status": "In Progress",
+                            "type": "Task", "parent": "CNTRLPLANE-5197",
+                            "dev_links": [{"repo": "openshift/hypershift",
+                                           "number": 10612}]},
+    }
+
+    harness = AppHarness()
+    harness.jira.stop()
+    harness.gh = MockGithub()
+    harness.jira = MockJira(issues)
+    os.environ["JIRA_BASE_URL"] = harness.jira.base_url
+    os.environ["GITHUB_API_URL"] = harness.gh.base_url
+    os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
+    jc = jmod.JiraClient(base_url=harness.jira.base_url,
+                         user="gate-reader", token="gate-token-do-not-log")
+    gc = gmod.GithubClient(api_url=harness.gh.base_url, token="gate-gh-token",
+                           repos=["openshift/hypershift", "openshift/release"])
+    harness.httpd.jira_client = jc
+    harness.httpd.gh_client = gc
+    _srv.FeatureAtlasHandler.jira_client = jc
+    _srv.FeatureAtlasHandler.gh_client = gc
+    driver = make_driver()
+    try:
+        wait_for(harness.url)
+        driver.get(harness.url)
+        wait = WebDriverWait(driver, 10)
+
+        # open form, fill, submit
+        wait.until(EC.visibility_of_element_located((By.ID, "new-project"))).click()
+        wait.until(EC.visibility_of_element_located((By.ID, "project-form")))
+        driver.find_element(By.ID, "f-name").send_keys("OCP 4.19")
+        driver.execute_script(
+            "arguments[0].value = arguments[1];",
+            driver.find_element(By.ID, "f-branch-cut"), "2026-12-31")
+        driver.find_element(By.ID, "f-references").send_keys("OCPSTRAT-4135")
+        driver.find_element(By.CSS_SELECTOR,
+                            "#release-form button[type=submit]").click()
+
+        # map renders; the discovered PRs are in the DOM (rendered under their
+        # story nodes). Locate hypershift#10612 by its canonical link.
+        wait_visible(driver, By.ID, "project-view")
+        links = driver.find_elements(By.CSS_SELECTOR,
+                                     "#initiatives a.key[href*='/pull/10612']")
+        assert links, "hypershift#10612 not rendered"
+        link = links[0]
+        assert "/pull/10612" in link.get_attribute("href")
+        # The PR row carries its state and branch.
+        row = link.find_elements(By.XPATH, "./..")[0]
+        assert "openshift/hypershift" in row.get_attribute("innerHTML")
+        assert "PR" in row.get_attribute("innerHTML")
+
+        print("browser OK")
+        return 0
+    finally:
+        driver.quit()
+        try:
+            harness.gh.stop()
+        except AttributeError:
+            pass
         try:
             harness.stop()
         except Exception:

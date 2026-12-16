@@ -88,6 +88,60 @@
     });
     if (node.error) html += '<span class="error-text">' + esc(node.error) + "</span>";
     li.innerHTML = html;
+    // Attach PRs (children of this node) as a nested subtree of PR rows.
+    var prs = node.prs || [];
+    if (prs.length) {
+      var ul = document.createElement("ul");
+      ul.className = "subtree prs";
+      prs.forEach(function (pr) {
+        ul.appendChild(prRow(pr, depth + 1));
+      });
+      li.appendChild(ul);
+      // Mark the toggle so the subtree counts as expandable.
+      var t = li.querySelector('[data-toggle]');
+      if (t) t.dataset.hasPrs = "1";
+    }
+    return li;
+  }
+
+  // Builds one PR row. Carries identity, branch, one of the four states and
+  // the available review/CI/conflict/block signals (absent => not shown as OK).
+  function prRow(pr, depth) {
+    var li = document.createElement("li");
+    li.className = "node pr-node " + pr.state;
+    li.dataset.pr = pr.repo + "#" + pr.number;
+    var pad = ' style="padding-left:' + (depth * 1.25) + 'rem"';
+    var stateLabels = { draft: "borrador", open: "abierto",
+                        merged: "fusionado", closed: "cerrado sin fusionar" };
+    var html = "";
+    html += '<span class="pr-badge">PR</span>';
+    html += '<a class="key" href="' + esc(pr.url || "") + '" target="_blank" rel="noopener">' +
+      esc(pr.repo) + "#" + esc(pr.number) + "</a>";
+    html += '<span class="title">' + esc(pr.title || "") + "</span>";
+    html += '<span class="pr-state">' + esc(stateLabels[pr.state] || pr.state) + "</span>";
+    if (pr.base_ref) html += '<span class="pr-branch">→ ' + esc(pr.base_ref) + "</span>";
+    (pr.provenance || []).forEach(function (p) {
+      html += '<span class="provenance">' +
+        (p === "dev_link" ? "enlace explícito" : "descubierta por texto") +
+        "</span>";
+    });
+    // Review signal (only when available).
+    if (pr.review && pr.review.decision) {
+      html += '<span class="pr-review">revisión: ' + esc(pr.review.decision) + "</span>";
+    }
+    // CI signal (only when available).
+    if (pr.checks && pr.checks.statuses) {
+      var st = pr.checks.statuses;
+      if (st.failure) html += '<span class="pr-ci fail">CI fallida (' + st.failure + ")</span>";
+      else if (st.success) html += '<span class="pr-ci ok">CI en verde</span>';
+    }
+    // Conflict signal.
+    if (pr.conflict === true) html += '<span class="pr-conflict">conflictos</span>';
+    // Blockers.
+    (pr.blockers || []).forEach(function (b) {
+      html += '<span class="blocker">' + esc(b.reason) + "</span>";
+    });
+    li.innerHTML = html;
     return li;
   }
 

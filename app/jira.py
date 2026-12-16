@@ -114,6 +114,15 @@ class JiraClient:
                 v.get("name") for v in tv
                 if isinstance(v, dict) and v.get("name")
             ] or []
+        # Development links (customfield_10212): explicit references to
+        # pull requests, as {"repo": "owner/name", "number": N}.
+        dev = fields.get("customfield_10212")
+        dev_links = []
+        if isinstance(dev, list):
+            for d in dev:
+                if isinstance(d, dict) and d.get("repo") and d.get("number") is not None:
+                    dev_links.append({"repo": d["repo"],
+                                      "number": int(d["number"])})
         return {
             "key": data.get("key", key),
             "title": fields.get("summary") or "",
@@ -123,6 +132,7 @@ class JiraClient:
             "parent": parent,
             "links": links,
             "target_versions": target_versions,
+            "dev_links": dev_links,
         }
 
     def list_children(self, key: str) -> list[str]:

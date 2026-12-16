@@ -132,3 +132,26 @@ main { max-width: 60rem; margin: 1.5rem auto; padding: 0 1.25rem; }
   padding: 1.25rem;
   margin-bottom: 1.25rem;
 }
+
+/* --- PR nodes --- */
+.pr-node { border-left: 3px solid var(--line); padding-left: 0.5rem; }
+.pr-node.draft { border-left-color: #8250df; }
+.pr-node.open { border-left-color: var(--accent); }
+.pr-node.merged { border-left-color: #198038; }
+.pr-node.closed { border-left-color: var(--error); }
+.pr-node .pr-badge {
+  background: #eef1f5; color: var(--muted); font-size: 0.7rem;
+  border-radius: 4px; padding: 0 0.3rem; font-weight: 700;
+}
+.pr-node .pr-state { font-size: 0.85rem; font-weight: 600; }
+.pr-node .pr-branch { color: var(--muted); font-size: 0.85rem; }
+.pr-node .pr-review { color: var(--muted); font-size: 0.85rem; }
+.pr-node .pr-ci { font-size: 0.85rem; }
+.pr-node .pr-ci.fail { color: var(--error); }
+.pr-node .pr-ci.ok { color: #198038; }
+.pr-node .pr-conflict { color: var(--error); font-size: 0.85rem; }
+.pr-node .provenance {
+  font-size: 0.75rem; color: var(--muted); font-style: italic;
+  background: #f2f4f7; border-radius: 4px; padding: 0 0.3rem;
+}
+ul.subtree.prs { border-left: 2px dashed var(--line); }

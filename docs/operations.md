@@ -55,22 +55,30 @@ exponer datos sensibles**.
 
 ## Configuración segura de fuentes
 
-Las consultas a Jira se realizan **desde el servidor** con credenciales de
-solo lectura configuradas externamente, nunca desde el navegador:
+Las consultas a Jira y GitHub se realizan **desde el servidor** con
+credenciales de solo lectura configuradas externamente, nunca desde el
+navegador:
 
 | Variable | Descripción |
 |---|---|
 | `JIRA_BASE_URL` | URL base de Jira, p. ej. `https://jira.svc.redhat.com` |
-| `JIRA_USER` | Usuario de solo lectura |
-| `JIRA_TOKEN` | Token de solo lectura |
+| `JIRA_USER` | Usuario de solo lectura de Jira |
+| `JIRA_TOKEN` | Token de solo lectura de Jira |
+| `GITHUB_API_URL` | URL base de la API de GitHub, p. ej. `https://api.github.com` |
+| `GITHUB_TOKEN` | Token de solo lectura de GitHub |
+| `GITHUB_REPOS` | Lista (separada por comas) de repositorios `owner/name` autorizados para la búsqueda |
 
 - Los secretos **no se envían al navegador** ni se incluyen en los registros
-  de ejecución: el cliente elimina las cabeceras de autenticación de todo lo
-  que loguea y las respuestas a la API solo contienen resúmenes de issues
+  de ejecución: los clientes eliminan las cabeceras de autenticación de todo
+  lo que loguean y las respuestas a la API solo contienen resúmenes
   sanitizados.
-- Usa siempre credenciales de **solo lectura**; el portal no escribe en Jira.
+- Usa siempre credenciales de **solo lectura**; el portal no escribe en Jira
+  ni en GitHub.
 - Define estas variables en el entorno del proceso o en un gestor de
   secretos; no las escribas en archivos versionados.
+- La búsqueda de GitHub se **limita a los repositorios autorizados** en
+  `GITHUB_REPOS`. Si la cobertura de la búsqueda es parcial o sin permisos, el
+  estado resultante es «no verificable», nunca «ausencia confirmada».
 
 ## Build y tests offline
 

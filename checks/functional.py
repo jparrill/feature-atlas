@@ -244,11 +244,9 @@ def run_pull_requests() -> int:
     h.jira = MockJira(issues)
     os.environ["JIRA_BASE_URL"] = h.jira.base_url
     os.environ["GITHUB_API_URL"] = h.gh.base_url
-    os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
     jc = jmod.JiraClient(base_url=h.jira.base_url, user="gate-reader",
                          token="gate-token-do-not-log")
-    gc = gmod.GithubClient(api_url=h.gh.base_url, token="gate-gh-token",
-                           repos=["openshift/hypershift", "openshift/release"])
+    gc = gmod.GithubClient(api_url=h.gh.base_url, token="gate-gh-token")
     h.httpd.jira_client = jc
     h.httpd.gh_client = gc
     _srv.FeatureAtlasHandler.jira_client = jc
@@ -464,16 +462,13 @@ def run_refresh() -> int:
     h.jira = MockJira(issues)
     os.environ["JIRA_BASE_URL"] = h.jira.base_url
     os.environ["GITHUB_API_URL"] = h.gh.base_url
-    os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
     # Controlled clock so freshness is deterministic.
     t0 = "2026-12-16T10:00:00+00:00"
     now_box = {"now": t0}
     with mock.patch.object(_srv, "_clock", side_effect=lambda: now_box["now"]):
         jc = jmod.JiraClient(base_url=h.jira.base_url, user="gate-reader",
                              token="gate-token-do-not-log")
-        gc = gmod.GithubClient(api_url=h.gh.base_url, token="gate-gh-token",
-                               repos=["openshift/hypershift",
-                                      "openshift/release"])
+        gc = gmod.GithubClient(api_url=h.gh.base_url, token="gate-gh-token")
         h.httpd.jira_client = jc
         h.httpd.gh_client = gc
         _srv.FeatureAtlasHandler.jira_client = jc
@@ -586,11 +581,9 @@ def run_mvp() -> int:
     h.jira = MockJira(issues)
     os.environ["JIRA_BASE_URL"] = h.jira.base_url
     os.environ["GITHUB_API_URL"] = h.gh.base_url
-    os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
     jc = jmod.JiraClient(base_url=h.jira.base_url, user="gate-reader",
                          token="gate-token-do-not-log")
-    gc = gmod.GithubClient(api_url=h.gh.base_url, token="gate-gh-token",
-                           repos=["openshift/hypershift", "openshift/release"])
+    gc = gmod.GithubClient(api_url=h.gh.base_url, token="gate-gh-token")
     h.httpd.jira_client = jc
     h.httpd.gh_client = gc
     _srv.FeatureAtlasHandler.jira_client = jc

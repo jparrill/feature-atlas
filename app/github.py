@@ -4,19 +4,22 @@ Credentials come from application settings or the server environment. They
 are never returned to the browser or logged: only sanitized PR summaries are
 exposed. All queries are GET-only; the client never mutates GitHub state.
 
-Authorized repositories come from the GITHUB_REPOS environment variable: a
-comma-separated list of ``owner/name`` identifiers. Searches and PR fetches
-are restricted to that list; anything outside it is refused before a request
-is made, so coverage limits are explicit (see :mod:`app.pr`).
+GitHub controls repository access through the configured credentials.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from app.pr import pr_references_keys
+
+
+_REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")
 
 
 class GithubError(Exception):
@@ -27,18 +30,9 @@ class GithubError(Exception):
         self.message = message
 
 
-def parse_repos(raw: str | None) -> list[str]:
-    """Parse the authorized ``owner/name`` list (order preserved, deduped)."""
-    out: list[str] = []
-    for part in (raw or "").split(","):
-        part = part.strip()
-        if part and part not in out:
-            out.append(part)
-    return out
-
-
-def is_authorized(repo: str, repos: list[str]) -> bool:
-    return (repo or "").strip() in repos
+def _valid_repository(repo: str) -> bool:
+    return (isinstance(repo, str) and bool(_REPOSITORY.fullmatch(repo))
+            and repo.split("/")[1] not in (".", ".."))
 
 
 def _canonical_url(repo: str, number: int, api: str) -> str:
@@ -85,12 +79,17 @@ def _review_state(pr: dict) -> dict:
 
 class GithubClient:
     def __init__(self, api_url: str | None = None, token: str | None = None,
-                 repos: list[str] | None = None, timeout: float = 10.0):
+                 timeout: float = 10.0):
         self.api_url = (api_url or os.environ.get("GITHUB_API_URL") or "").rstrip("/")
         self.token = token if token is not None else os.environ.get("GITHUB_TOKEN")
-        self.repos = list(repos) if repos is not None else parse_repos(
-            os.environ.get("GITHUB_REPOS"))
         self.timeout = timeout
+
+    def _repository_url(self, repo: str) -> str:
+        if not self.api_url:
+            raise GithubError("GitHub is not configured (missing GITHUB_API_URL)")
+        if not _valid_repository(repo):
+            raise GithubError("Invalid GitHub repository identifier")
+        return f"{self.api_url}/repos/{repo}"
 
     def _request(self, url: str) -> dict:
         req = urllib.request.Request(url)
@@ -108,16 +107,10 @@ class GithubClient:
     def fetch_pr(self, repo: str, number: int) -> dict | None:
         """Fetch one PR; returns a sanitized PR dict or None for 404.
 
-        A 404 means the PR does not exist in this repository (confirmed
-        absence, provided the repository is authorized). Other failures raise
-        GithubError so the caller can mark the association unverifiable.
+        GitHub masks inaccessible PRs as 404, so None means unavailable.
+        Other failures raise GithubError.
         """
-        if not self.api_url:
-            raise GithubError("GitHub is not configured (missing GITHUB_API_URL)")
-        if not is_authorized(repo, self.repos):
-            raise GithubError(
-                f"Repository not allowed: {repo}")
-        url = f"{self.api_url}/repos/{repo}/pulls/{number}"
+        url = f"{self._repository_url(repo)}/pulls/{number}"
         try:
             data = self._request(url)
         except GithubError as exc:
@@ -154,30 +147,34 @@ class GithubClient:
         }
 
     def search_prs(self, key: str) -> tuple[list[dict], bool]:
-        """Search authorized repositories for PRs referencing a Jira key.
+        """Search across repositories visible to GitHub for a Jira key.
 
-        The search is bounded: one repository search per call, using GitHub's
-        ``is:pr repo:X`` qualifiers. Returns ``(prs, complete)``; ``complete``
-        is False when any repository search was truncated or failed, which
-        must be presented as limited coverage, never as confirmed absence.
+        Use one bounded query per key. A failed, truncated or incomplete
+        response cannot establish absence.
         """
         if not self.api_url:
             raise GithubError("GitHub is not configured (missing GITHUB_API_URL)")
+        query = urllib.parse.urlencode({"q": f'is:pr in:title,body "{key}"', "per_page": 30})
+        data = self._request(f"{self.api_url}/search/issues?{query}")
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return [], False
+        complete = not data.get("incomplete_results") and data.get("total_count") == len(items)
         out: list[dict] = []
-        complete = bool(self.repos)
-        for repo in self.repos:
-            q = f"repo:{repo} is:pr in:title,body {key}"
-            url = (f"{self.api_url}/search/issues?q="
-                   + urllib.parse.quote(q) + "&per_page=30")
-            try:
-                data = self._request(url)
-            except GithubError:
+        for item in items:
+            if not isinstance(item, dict):
                 complete = False
                 continue
-            items = data.get("items", [])
-            if data.get("incomplete_results") or data.get("total_count") != len(items) or "items" not in data:
+            # Use only the identifier. All requests still go to the configured API.
+            repo_url = item.get("repository_url")
+            repo = repo_url.partition("/repos/")[2] if isinstance(repo_url, str) else ""
+            number = item.get("number")
+            if (not _valid_repository(repo) or type(number) is not int or number < 1
+                    or "pull_request" not in item):
                 complete = False
-            out.extend(_sanitize(i, repo) for i in items)
+                continue
+            if key in pr_references_keys(item):
+                out.append(_sanitize(item, repo))
         return out, complete
 
     def checks(self, repo: str, number: int, pr=None) -> dict | None:
@@ -186,14 +183,11 @@ class GithubClient:
         A failed or unauthorized query returns None (not available), never an
         empty "all good" signal.
         """
-        if not self.api_url:
-            raise GithubError("GitHub is not configured (missing GITHUB_API_URL)")
-        if not is_authorized(repo, self.repos):
-            raise GithubError(f"Repository not allowed: {repo}")
+        repo_url = self._repository_url(repo)
         pr = pr or self.fetch_pr(repo, number)
         if pr is None or not pr.get("head_sha"):
             return None
-        url = (f"{self.api_url}/repos/{repo}/commits/"
+        url = (f"{repo_url}/commits/"
                + urllib.parse.quote(pr["head_sha"]) + "/check-runs?per_page=100")
         try:
             data = self._request(url)
@@ -216,16 +210,13 @@ class GithubClient:
 
     def reviews(self, repo: str, number: int, pr=None) -> dict | None:
         """Report individual reviews without inferring an overall approval."""
-        if not self.api_url:
-            raise GithubError("GitHub is not configured (missing GITHUB_API_URL)")
-        if not is_authorized(repo, self.repos):
-            raise GithubError(f"Repository not allowed: {repo}")
+        repo_url = self._repository_url(repo)
         pr = pr or self.fetch_pr(repo, number)
         if pr is None:
             return None
         review = _review_state(pr)
         try:
-            rows = self._request(f"{self.api_url}/repos/{repo}/pulls/{number}/reviews?per_page=100")
+            rows = self._request(f"{repo_url}/pulls/{number}/reviews?per_page=100")
         except GithubError:
             return None
         if not isinstance(rows, list) or len(rows) >= 100:

@@ -5,7 +5,7 @@ discover PRs:
 
 * ``GET /repos/{owner}/{name}/pulls/{number}``  -> one PR (or 404).
 * ``GET /repos/{owner}/{name}/pulls?state=all`` -> repository PR list.
-* ``GET /search/issues?q=repo:X%20is:pr%20KEY`` -> search by Jira key.
+* ``GET /search/issues`` -> search PR titles and bodies across repositories.
 * ``GET /repos/{owner}/{name}/commits/{sha}/check-runs`` -> CI aggregate.
 
 Each instance owns its own data, so gates can run independent sources. A PR
@@ -240,25 +240,22 @@ class MockGithub:
                 # /search/issues?q=...
                 if segs and segs[0] == "search" and segs[1] == "issues":
                     q = urllib.parse.parse_qs(parts.query).get("q", [""])[0]
-                    # parse repo:X and the remaining key
-                    repo = None
-                    key = None
-                    for tok in q.split():
-                        if tok.startswith("repo:"):
-                            repo = tok[5:]
-                        elif tok.startswith("is:pr"):
-                            pass
-                        else:
-                            key = tok
+                    key = q.removeprefix('is:pr in:title,body "').removesuffix('"')
                     items = []
-                    if repo and key:
-                        for entry in owner.prs.get(repo, []):
+                    for repo, entries in owner.prs.items():
+                        for entry in entries:
                             text = (entry.get("title", "") + " " +
                                     entry.get("body", ""))
                             if key in text:
-                                items.append(_gh_pr(entry, repo))
+                                items.append({
+                                    **_gh_pr(entry, repo),
+                                    "repository_url": f"{owner.base_url}/repos/{repo}",
+                                    "pull_request": {},
+                                })
+                    page_size = int(urllib.parse.parse_qs(parts.query).get("per_page", [30])[0])
                     self._send_json(200, {"total_count": len(items),
-                                          "items": items})
+                                          "incomplete_results": False,
+                                          "items": items[:page_size]})
                     return
                 self.send_response(404)
                 self.end_headers()

@@ -129,12 +129,22 @@ class AdminSettingsHTTPTests(unittest.TestCase):
         csrf = self.csrf()
         status, headers, _ = self.save_jira(csrf)
         self.assertEqual((status, headers["Location"]), (303, self.prefix + "/admin/settings?saved=1"))
+        path = self.data_dir / "integration-settings.json"
+        # A previous version saved a repo list alongside the token.
+        saved = json.loads(path.read_text())
+        saved["github"] = {"api_url": GITHUB_API, "repos": ["openshift/hypershift"],
+                           "token": self.github_token}
+        path.write_text(json.dumps(saved))
+        page = self.request()[2]
+        self.assertIn("Token configured", page.split('id="github-settings"', 1)[1])
+        self.assertNotIn("Allowed repositories", page)
         status, _, _ = self.request("POST", form={
             "csrf": csrf, "source": "github", "action": "save",
-            "repos": "openshift/hypershift, openshift/release", "token": self.github_token,
+            "token": "",
         })
         self.assertEqual(status, 303)
-        self.assertEqual(stat.S_IMODE((self.data_dir / "integration-settings.json").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertNotIn("repos", json.loads(path.read_text())["github"])
         self.stop_server(self.httpd, self.thread)
         self.start_server()
         with mock.patch.object(server, "run_refresh", return_value={"refreshed": True}) as refresh:
@@ -146,8 +156,7 @@ class AdminSettingsHTTPTests(unittest.TestCase):
         _, jira, _, github = refresh.call_args.args
         self.assertEqual((jira.base_url, jira.user, jira.token),
                          ("https://redhat.atlassian.net", "reader@example.test", self.jira_token))
-        self.assertEqual((github.api_url, github.repos, github.token),
-                         (GITHUB_API, ["openshift/hypershift", "openshift/release"], self.github_token))
+        self.assertEqual((github.api_url, github.token), (GITHUB_API, self.github_token))
         for path in ("/admin/settings", "/api/status", "/api/projects?cached=1"):
             code, _, body = self.request(path=path)
             self.assertEqual(code, 200)
@@ -161,7 +170,7 @@ class AdminSettingsHTTPTests(unittest.TestCase):
         self.assertEqual(self.save_jira(csrf)[0], 303)
         self.assertEqual(self.request("POST", form={
             "csrf": csrf, "source": "github", "action": "save",
-            "repos": "openshift/hypershift", "token": self.github_token,
+            "token": self.github_token,
         })[0], 303)
         self.assertEqual(self.request("POST", form={
             "csrf": csrf, "source": "jira", "action": "reset",

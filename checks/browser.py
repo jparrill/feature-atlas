@@ -288,11 +288,9 @@ def run_pull_requests() -> int:
     harness.jira = MockJira(issues)
     os.environ["JIRA_BASE_URL"] = harness.jira.base_url
     os.environ["GITHUB_API_URL"] = harness.gh.base_url
-    os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
     jc = jmod.JiraClient(base_url=harness.jira.base_url,
                          user="gate-reader", token="gate-token-do-not-log")
-    gc = gmod.GithubClient(api_url=harness.gh.base_url, token="gate-gh-token",
-                           repos=["openshift/hypershift", "openshift/release"])
+    gc = gmod.GithubClient(api_url=harness.gh.base_url, token="gate-gh-token")
     harness.httpd.jira_client = jc
     harness.httpd.gh_client = gc
     _srv.FeatureAtlasHandler.jira_client = jc
@@ -577,11 +575,9 @@ def run_mvp() -> int:
     harness.jira = MockJira(issues)
     os.environ["JIRA_BASE_URL"] = harness.jira.base_url
     os.environ["GITHUB_API_URL"] = harness.gh.base_url
-    os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
     jc = jmod.JiraClient(base_url=harness.jira.base_url,
                          user="gate-reader", token="gate-token-do-not-log")
-    gc = gmod.GithubClient(api_url=harness.gh.base_url, token="gate-gh-token",
-                           repos=["openshift/hypershift", "openshift/release"])
+    gc = gmod.GithubClient(api_url=harness.gh.base_url, token="gate-gh-token")
     harness.httpd.jira_client = jc
     harness.httpd.gh_client = gc
     _srv.FeatureAtlasHandler.jira_client = jc

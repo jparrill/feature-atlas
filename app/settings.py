@@ -17,7 +17,6 @@ from app import github, jira, release
 
 JIRA_SITES = tuple("https://" + host for host in reversed(release.JIRA_HOSTS))
 GITHUB_API = "https://api.github.com"
-REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")
 
 
 class IntegrationSettings:
@@ -54,7 +53,8 @@ class IntegrationSettings:
         github_config = saved.get("github")
         return (
             jira.JiraClient(**jira_config) if jira_config else default_jira,
-            github.GithubClient(**github_config) if github_config else default_github,
+            github.GithubClient(api_url=github_config["api_url"], token=github_config["token"])
+            if github_config else default_github,
         )
 
     def save(self, source: str, form: dict, defaults: tuple) -> None:
@@ -83,15 +83,12 @@ class IntegrationSettings:
                 updated["jira"] = {"base_url": base_url, "user": user, "token": token}
             else:
                 previous = updated.get("github", vars(defaults[1]))
-                repos = github.parse_repos(form.get("repos"))
-                if not repos or any(not REPOSITORY.fullmatch(repo) or repo.split("/")[1] in (".", "..") for repo in repos):
-                    raise ValueError("Enter allowed repositories as a comma-separated list of owner/name pairs.")
                 token = form.get("token", "").strip()
                 if not token and previous["api_url"] == GITHUB_API:
                     token = previous.get("token")
                 if not token:
                     raise ValueError("Enter a read-only GitHub token.")
-                updated["github"] = {"api_url": GITHUB_API, "repos": repos, "token": token}
+                updated["github"] = {"api_url": GITHUB_API, "token": token}
             if source in updated:
                 token = updated[source]["token"]
                 if len(token) > 4096 or not token.isascii() or not token.isprintable():
@@ -190,10 +187,9 @@ class IntegrationSettings:
 <button type="submit" class="btn" name="action" value="reset" formnovalidate>Use Jira environment settings</button>
 </form></section>
 <section class="settings-panel" aria-labelledby="github-settings"><h2 id="github-settings">GitHub</h2><p>{github_status}</p>
+<p>Feature Atlas looks up pull requests in repositories accessible to this token.</p>
 <form method="post" action="{prefix}/admin/settings">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="source" value="github">
-<div class="field"><label for="github-repos">Allowed repositories (owner/name, comma-separated)</label>
-<input id="github-repos" name="repos" value="{escape(', '.join(github_client.repos))}" required></div>
 <div class="field"><label for="github-token">GitHub token (leave blank to keep the current token)</label>
 <input id="github-token" type="password" name="token" autocomplete="new-password" maxlength="4096"></div>
 <button type="submit" class="btn primary" name="action" value="save">Save GitHub</button>

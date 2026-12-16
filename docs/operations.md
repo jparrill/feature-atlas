@@ -68,7 +68,11 @@ are selectable. Use a credential supported by the selected site's Basic
 authentication. A Cloud identity check returning HTTP 401 means Jira rejected
 the account. An issue-level 404 alone cannot distinguish a missing ticket
 from insufficient permissions. GitHub settings use `https://api.github.com`;
-the environment also supports an operator-supplied endpoint.
+the environment also supports an operator-supplied endpoint. GitHub controls
+repository access through the token. Use a read-only token scoped to the
+repositories whose PR metadata can be shown to everyone with access to
+Feature Atlas. Legacy `GITHUB_REPOS` and saved repository lists are ignored;
+existing tokens are retained.
 
 | Variable | Purpose |
 |---|---|
@@ -77,7 +81,6 @@ the environment also supports an operator-supplied endpoint.
 | `JIRA_TOKEN` | Read-only Jira token |
 | `GITHUB_API_URL` | GitHub API URL |
 | `GITHUB_TOKEN` | Read-only GitHub token |
-| `GITHUB_REPOS` | Comma-separated list of allowed `owner/name` repositories |
 | `FA_BRANCH_CORRESPONDENCE` | Optional JSON mapping of repository to release to valid base branch, e.g. `{"owner/repo":{"4.19":"release-4.19"}}`. Only use verified mappings. |
 
 ## Refresh and recovery

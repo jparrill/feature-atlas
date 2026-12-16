@@ -50,7 +50,8 @@ def _issues():
         "CNTRLPLANE-5276": {
             "summary": "task", "status": "In Progress", "type": "Task",
             "parent": "CNTRLPLANE-5197",
-            "dev_links": [{"repo": "openshift/hypershift", "number": 10612}],
+            "dev_links": [{"repo": "openshift/hypershift", "number": 10612},
+                          {"repo": "another-org/component", "number": 8}],
         },
         "OSDOCS-24798": {"summary": "Docs epic", "status": "New", "type": "Epic"},
     }
@@ -82,6 +83,10 @@ class GithubHttpTestBase(unittest.TestCase):
     def setUp(self):
         self.jira = MockJira(_issues())
         self.gh = MockGithub()
+        self.gh.prs["another-org/component"] = [
+            {"number": 7, "title": "Fix CNTRLPLANE-5200", "state": "open"},
+            {"number": 8, "title": "Improve component logs", "state": "open"},
+        ]
         self.tmp = tempfile.TemporaryDirectory()
         os.environ["FACTORY_APP_PATH"] = self.prefix
         os.environ["FA_DATA_DIR"] = self.tmp.name
@@ -90,7 +95,6 @@ class GithubHttpTestBase(unittest.TestCase):
         os.environ["JIRA_TOKEN"] = "secret-jira-token"
         os.environ["GITHUB_API_URL"] = self.gh.base_url
         os.environ["GITHUB_TOKEN"] = "secret-gh-token"
-        os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
         self.addCleanup(self._restore_env)
         self.httpd = server.make_server("127.0.0.1", 0)
         self.thread = threading.Thread(target=self.httpd.serve_forever,
@@ -101,7 +105,7 @@ class GithubHttpTestBase(unittest.TestCase):
     def _restore_env(self):
         for key in ("FACTORY_APP_PATH", "FA_DATA_DIR", "JIRA_BASE_URL",
                     "JIRA_USER", "JIRA_TOKEN", "GITHUB_API_URL",
-                    "GITHUB_TOKEN", "GITHUB_REPOS"):
+                    "GITHUB_TOKEN"):
             os.environ.pop(key, None)
         self.tmp.cleanup()
         self.httpd.storage.close()
@@ -136,12 +140,17 @@ class TestPrDiscovery(GithubHttpTestBase):
         init = body["map"]["initiatives"][0]
         epic = [c for c in init["children"]
                 if c["key"] == "CNTRLPLANE-5197"][0]
-        # 10612 is discovered (text in CNTRLPLANE-5200 + dev link in 5276).
+        # Both text search and direct links work across organizations.
         s5200 = [c for c in epic["children"]
                  if c["key"] == "CNTRLPLANE-5200"][0]
         s5276 = [c for c in epic["children"]
                  if c["key"] == "CNTRLPLANE-5276"][0]
-        self.assertIsNotNone(self.find_pr(init, "openshift/hypershift", 10612))
+        self.assertIsNotNone(self.find_pr(s5200, "openshift/hypershift", 10612))
+        text_pr = self.find_pr(s5200, "another-org/component", 7)
+        self.assertEqual(text_pr["provenance"], ["text"])
+        linked_pr = self.find_pr(s5276, "another-org/component", 8)
+        self.assertEqual(linked_pr["provenance"], ["dev_link"])
+        self.assertEqual(linked_pr["review"]["latest"], {"reviewer": "COMMENTED"})
 
     def test_shared_pr_both_provenances_single_identity(self):
         code, body = self.create(

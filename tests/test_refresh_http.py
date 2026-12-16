@@ -58,7 +58,6 @@ class RefreshHttpBase(unittest.TestCase):
             ("JIRA_USER", "reader"),
             ("JIRA_TOKEN", "secret-token"),
             ("GITHUB_API_URL", self.gh.base_url),
-            ("GITHUB_REPOS", "openshift/hypershift,openshift/release"),
             ("FA_REFRESH_CADENCE", "3600"),
             ("FA_FRESH_WINDOW", "3600"),
         ):

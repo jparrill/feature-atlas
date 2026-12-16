@@ -26,10 +26,7 @@ class RefreshBase(unittest.TestCase):
         self.gh = MockGithub()
         self.jc = jira.JiraClient(base_url=self.jira.base_url,
                                   user="reader", token="tok")
-        self.gc = github.GithubClient(api_url=self.gh.base_url,
-                                      token="ghtok",
-                                      repos=["openshift/hypershift",
-                                             "openshift/release"])
+        self.gc = github.GithubClient(api_url=self.gh.base_url, token="ghtok")
         # A fixed clock so freshness is deterministic.
         self.t0 = "2026-12-16T10:00:00+00:00"
         self._now = self.t0

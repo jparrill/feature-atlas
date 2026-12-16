@@ -79,7 +79,8 @@ delivery remains unverified. See [domain evidence](../decisions/validate-domain.
 ## Review pull requests and attention items
 
 The server combines explicit Jira development links with exact issue-key
-matches in PR titles and bodies in allowed repositories. A text match is
+matches in PR titles and bodies across repositories searchable with the GitHub
+token. GitHub's search limits can leave coverage incomplete. A text match is
 discovery evidence, not proof that the PR is required. Each PR has a repository,
 number, state (draft, open, merged or closed without merging), target branch
 and available author, assignee, reviewer, CI and conflict information.

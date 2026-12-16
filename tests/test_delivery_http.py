@@ -85,14 +85,10 @@ class TestDeliveryHttp(unittest.TestCase):
         self.h.gh = MockGithub()
         os.environ["JIRA_BASE_URL"] = self.h.jira.base_url
         os.environ["GITHUB_API_URL"] = self.h.gh.base_url
-        os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
         self.jc = jmod.JiraClient(base_url=self.h.jira.base_url,
                                   user="gate-reader",
                                   token="gate-token-do-not-log")
-        self.gc = gmod.GithubClient(api_url=self.h.gh.base_url,
-                                    token="gate-gh-token",
-                                    repos=["openshift/hypershift",
-                                           "openshift/release"])
+        self.gc = gmod.GithubClient(api_url=self.h.gh.base_url, token="gate-gh-token")
         self.h.httpd.jira_client = self.jc
         self.h.httpd.gh_client = self.gc
         srv.FeatureAtlasHandler.jira_client = self.jc

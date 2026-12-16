@@ -53,7 +53,7 @@ class ReleaseFormTest(unittest.TestCase):
         github = MockGithub()
         self.addCleanup(github.stop)
         with mock.patch.dict(os.environ, GITHUB_API_URL=github.base_url,
-                             GITHUB_REPOS="openshift/hypershift", GITHUB_TOKEN="fixture"):
+                             GITHUB_TOKEN="fixture"):
             app = AppHarness()
         self.addCleanup(app.stop)
         app.jira.issues.update({
@@ -179,7 +179,7 @@ class ReleaseFormTest(unittest.TestCase):
             page.locator("#f-branch-cut").fill("2026-12-31")
             page.evaluate("text => navigator.clipboard.writeText(text)", block)
             refs = page.locator("#f-references")
-            refs.press("Control+v")
+            refs.press("ControlOrMeta+v")
             expect(refs).to_have_value(block)
             with page.expect_response(lambda r: r.request.method == "POST") as creation:
                 page.locator("#release-form button[type=submit]").click()

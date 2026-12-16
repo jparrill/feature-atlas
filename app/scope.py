@@ -25,6 +25,7 @@ Scope rules (see spec §4.4 and decisions §6.1):
 
 from __future__ import annotations
 
+import re
 from typing import Callable, Iterable, Mapping
 
 # Relation names as returned by Jira (``issuelinks[].type.name``). The
@@ -88,6 +89,13 @@ def extract_targets(issue: Mapping) -> tuple[bool, list[str]]:
     return True, values
 
 
+def release_version(value: str) -> str:
+    """Compare OCP and OpenShift aliases without collapsing distinct patch or stream names."""
+    match = re.fullmatch(r"(?:(?:ocp|openshift)[ -]+)?(\d+\.\d+(?:\.\d+)?)",
+                         value.strip(), re.IGNORECASE)
+    return match[1] if match else value
+
+
 def assess_targets(complete: bool, values: list[str], project_release: str) -> dict:
     """Assess release targets against the configured release.
 
@@ -95,18 +103,20 @@ def assess_targets(complete: bool, values: list[str], project_release: str) -> d
     ``values`` and ``includes_project``. The configured release is only
     compared, never written anywhere.
     """
+    version = release_version(project_release)
+    includes = complete and any(release_version(v) == version for v in values)
     if not complete:
         state = TARGET_UNKNOWN
     elif not values:
         state = TARGET_MISSING
     elif len(values) == 1:
-        state = TARGET_OK if values[0] == project_release else TARGET_MISMATCH
+        state = TARGET_OK if includes else TARGET_MISMATCH
     else:
         state = TARGET_MULTI
     return {
         "state": state,
         "values": list(values),
-        "includes_project": project_release in values,
+        "includes_project": includes,
     }
 
 

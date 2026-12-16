@@ -208,6 +208,15 @@ class TestMapAndCounts(unittest.TestCase):
 
 
 class TestReleaseTargets(unittest.TestCase):
+    def test_release_aliases_match_without_losing_original_targets(self):
+        for project in ("OCP-5.2", "OCP 5.2", "5.2"):
+            self.assertEqual(scope.assess_targets(True, ["openshift-5.2"], project)["state"], "ok")
+        targets = ["openshift-5.1", "openshift-5.2"]
+        self.assertEqual(scope.assess_targets(True, targets, "OCP-5.2"),
+                         {"state": "multi", "values": targets, "includes_project": True})
+        for target in ("openshift-5.20", "other-5.2", "openshift-5.2.1", "openshift-5.2.z"):
+            self.assertEqual(scope.assess_targets(True, [target], "OCP-5.2")["state"], "mismatch")
+
     def _targets_for(self, key, manual=()):
         _, _, m = discover_scenario(manual=manual)
         for init in m["initiatives"]:

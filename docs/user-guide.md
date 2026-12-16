@@ -85,6 +85,9 @@ Open a **Needs attention** filter to review missing targets, blocked work or
 unmerged PRs. Follow the context link to the initiative. Filtering does not
 change scope. A missing target is different from an unreadable target.
 Multiple targets list their values and whether they include this release.
+For comparison, `OCP-5.2`, `OCP 5.2`, `openshift-5.2` and `5.2` refer to
+the same release. Patch versions, distinct streams and other product names
+remain separate. The map displays the original target strings.
 
 ## Refresh
 

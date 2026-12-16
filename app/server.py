@@ -248,7 +248,7 @@ def _release_tag(release_row: dict) -> str:
     tokens = name.split()
     if tokens and tokens[-1].replace(".", "").isdigit():
         return tokens[-1]
-    return name
+    return scope.release_version(name)
 
 
 def _correspondence() -> dict:

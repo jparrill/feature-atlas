@@ -235,6 +235,9 @@
     if (kind) html += '<span class="kind">' + esc(kind) + (node.in_scope ? "" : " · out of scope") + "</span>";
     html += "</div>";
     var title = esc(node.title || (node.error ? "Issue unavailable" : "Untitled"));
+    if (node.error && node.children.length && !selected) {
+      title = esc(node.children.map(child => child.key).join(" · "));
+    }
     html += root && !selected ? '<a class="title" href="#' + esc(node.key) + '">' + title + " ↗</a>" :
       '<span class="title">' + title + "</span>";
     html += '<div class="issue-meta">';
@@ -245,7 +248,8 @@
     if (!root && node.children.length) html += branchProgress(node.progress);
     var prCount = node.pr_total ?? prs.length;
     if (prCount) html += '<span>' + prCount + (prCount === 1 ? " PR" : " PRs") + "</span>";
-    else if (!kind && !node.error && (selected || node.pr_state === "absent")) {
+    else if (!kind && !node.error && project.sync.sources?.github?.configured !== false &&
+             (selected || node.pr_state === "absent")) {
       html += '<span>' + ({absent: "No PRs found", unverified: "PRs not checked",
         unverifiable: "PRs not verified"})[node.pr_state] + "</span>";
     }
@@ -253,7 +257,7 @@
     if (tl && !node.error && (node.type === "Epic" || node.targets.values.length || (selected && root)))
       html += '<span class="targets" data-target="' + esc(node.targets.state) + '">' + esc(tl) + "</span>";
     if (node.manual) html += '<span class="manual-tag">manual</span>';
-    if (!node.error && !kind && project.delivery?.[node.key]) {
+    if (!node.error && !kind && !["Epic", "Feature"].includes(node.type) && project.delivery?.[node.key]) {
       var dv = project.delivery[node.key];
       html += '<span class="delivery delivery-' + esc(dv.state) +
         '" data-delivery="' + esc(dv.state) + '" title="' +
@@ -480,7 +484,7 @@
       bits.push("not checked yet");
     }
     if (src.error) {
-      bits.push(src.error.replace(/^Jira returned /, "HTTP "));
+      bits.push(src.error.replace(/^Jira returned /, "HTTP ").replace(/^Jira rejected/, "Rejected"));
     } else if (src.state === "stale") {
       bits.push("stale");
     } else if (src.state === "ok") {

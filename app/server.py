@@ -163,7 +163,7 @@ def _collect_scope_issues(discovery: dict) -> list[str]:
 
 
 def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
-                 discovery: dict, keys: list[str]) -> tuple[dict, dict, dict]:
+                 discovery: dict, keys: list[str], report=None) -> tuple[dict, dict, dict]:
     """Discover PRs for the scope using Jira dev links + text search.
 
     Returns ``(prs, associations, coverage)``:
@@ -188,7 +188,9 @@ def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
     # Search for PRs referencing each scope key.
     prs: dict[str, dict] = {}
     complete_all = True
-    for key in keys:
+    for index, key in enumerate(keys, 1):
+        if report:
+            report("github", current=index, total=len(keys))
         try:
             found, complete = gh_client.search_prs(key)
         except github.GithubError:
@@ -212,7 +214,9 @@ def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
                     complete_all = False
     # Enrich each PR with review/CI/conflict (bounded, per-PR).
     enriched: dict[str, dict] = {}
-    for ident, p in prs.items():
+    for index, (ident, p) in enumerate(prs.items(), 1):
+        if report:
+            report("github", current=index, total=len(prs), detail="reviews")
         try:
             full = gh_client.full(p["repo"], p["number"])
         except github.GithubError:
@@ -312,7 +316,7 @@ def _assemble_project(rel: dict, storage: Storage, release_id: int) -> dict:
 
 def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
                 release_id: int,
-                gh_client: github.GithubClient | None = None) -> dict:
+                gh_client: github.GithubClient | None = None, *, report=None) -> dict:
     """Refresh one project: Jira and GitHub are queried independently.
 
     Each source keeps its own persisted state (last successful query, error,
@@ -334,7 +338,20 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
     keys = scope_keys(rel, manual)
 
     # --- Jira (independent) -------------------------------------------
-    discovery = scope.discover(jira_client.fetch_full,
+    check_access = False
+
+    def fetch_issue(key):
+        nonlocal check_access
+        if report:
+            report("jira", key=key)
+        try:
+            return jira_client.fetch_full(key)
+        except jira.JiraError as exc:
+            if exc.status in (401, 404):
+                check_access = True
+            raise
+
+    discovery = scope.discover(fetch_issue,
                                jira_client.list_children, keys,
                                manual=[m["key"] for m in manual])
     items = list(discovery["issues"].values())
@@ -352,6 +369,10 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
             storage.save_graph(release_id, discovery)
         reason = next((i["error"] for i in items if i.get("error")),
                       "Cobertura Jira incompleta")
+        if check_access:
+            if report:
+                report("jira", detail="account")
+            reason = jira_client.access_error() or reason
         storage.save_source_state(release_id, JIRA_SOURCE, error=reason, complete=False)
         log.warning("Jira refresh failed for release %s: %s",
                     release_id, reason)
@@ -368,11 +389,13 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
     # Serve from the last persisted graph (new one on success, previous on
     # failure).
     graph = storage.load_graph(release_id)
+    if report:
+        report("jira", "done" if discovery["complete"] else "partial", count=len(verified))
 
     # --- GitHub (independent; needs a Jira discovery to search against) --
     if graph and gh_client is not None and gh_client.api_url:
         prs, associations, coverage = discover_prs(
-            storage, gh_client, graph, list(graph["issues"]))
+            storage, gh_client, graph, list(graph["issues"]), report)
         # discover_prs records per-key coverage instead of raising. The
         # source is treated as failed when no key could be verified (e.g.
         # GitHub unreachable / rate limited), in which case the previous PR
@@ -389,8 +412,15 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
             storage.save_source_state(release_id, GITHUB_SOURCE,
                                       last_ok_at=now_iso(), error=None,
                                       complete=True)
+        if report:
+            report("github", "partial" if coverage and not any_complete else "done",
+                   count=len(prs))
+    elif report:
+        report("github", "blocked" if gh_client and gh_client.api_url else "disabled")
 
     # --- Assemble the response from persisted (last valid) state --------
+    if report:
+        report("map")
     graph = storage.load_graph(release_id)
     if graph is None:
         return build_project_data(rel, storage.sync_items(release_id),
@@ -438,7 +468,9 @@ def source_states_view(storage: Storage, release_id: int) -> dict:
             "error": st["error"] if st else None,
             "state": state,
         }
-    relevant = [out[s] for s in _configured_sources()]
+    configured = _configured_sources()
+    out[GITHUB_SOURCE]["configured"] = GITHUB_SOURCE in configured
+    relevant = [out[s] for s in configured]
     states = {v["state"] for v in relevant}
     has_error = any(v["error"] for v in relevant)
     # Global state: only "ok" when every source is fresh (spec §4.14). A
@@ -476,6 +508,36 @@ class RefreshCoordinator:
         self._locks: dict[int, threading.Lock] = {}
         self._lock_guard = threading.Lock()
         self._pending: dict[int, bool] = {}
+        self._activity: dict[int, dict] = {}
+
+    def activity(self, release_id: int) -> dict:
+        # Step values are replaced, never mutated after publication.
+        with self._lock_guard:
+            return self._activity.get(release_id, {}).copy()
+
+    def _run(self, release_id, jira_client, gh_client):
+        with self._lock_guard:
+            self._activity[release_id] = {
+                "jira": {"state": "running"},
+                "github": {"state": "pending" if gh_client and gh_client.api_url else "disabled"},
+                "map": {"state": "pending"},
+            }
+
+        def report(step, state="running", **fields):
+            with self._lock_guard:
+                self._activity[release_id][step] = {"state": state, **fields}
+
+        try:
+            data = run_refresh(self.storage, jira_client, release_id, gh_client, report=report)
+        except Exception:
+            with self._lock_guard:
+                steps = self._activity[release_id]
+                for step, value in steps.items():
+                    if value["state"] in ("running", "pending"):
+                        steps[step] = {"state": "failed" if value["state"] == "running" else "blocked"}
+            raise
+        report("map", "done" if data.get("map") else "blocked")
+        return data
 
     def _lock_for(self, release_id: int) -> threading.Lock:
         with self._lock_guard:
@@ -502,7 +564,7 @@ class RefreshCoordinator:
             use_settings = self.clients is not None and jira_client is None and gh_client is None
             if use_settings:
                 jira_client, gh_client = self.clients()
-            data = run_refresh(self.storage, jira_client, release_id, gh_client)
+            data = self._run(release_id, jira_client, gh_client)
             # A trigger that arrived while this run was in flight (e.g. a
             # reference added or a manual refresh requested) is honoured with
             # exactly one follow-up pass, so the addition is processed in
@@ -510,8 +572,7 @@ class RefreshCoordinator:
             if self._take_pending(release_id):
                 if use_settings:
                     jira_client, gh_client = self.clients()
-                data = run_refresh(self.storage, jira_client, release_id,
-                                   gh_client)
+                data = self._run(release_id, jira_client, gh_client)
             return data
         finally:
             lock.release()
@@ -633,28 +694,41 @@ PAGE = """<!doctype html>
       <p id="milestone-list"></p>
     </header>
     <section aria-labelledby="sync-title">
-      <h2 id="sync-title">Mapa del trabajo</h2>
-      <p id="sync-state" role="status"></p>
-      <p id="source-freshness" role="status"></p>
-      <div class="sync-actions">
-        <button id="manual-refresh" type="button" class="btn" hidden>Actualizar</button>
-        <button id="retry-sync" type="button" class="btn" hidden>Reintentar consulta</button>
+      <div class="map-heading">
+        <h2 id="sync-title">Mapa del trabajo</h2>
+        <div class="sync-actions">
+          <button id="manual-refresh" type="button" class="btn primary" hidden>Actualizar</button>
+          <button id="retry-sync" type="button" class="btn primary" hidden>Reintentar consulta</button>
+        </div>
       </div>
-      <p id="scope-counts"></p>
+      <div id="sync-panel">
+        <p id="sync-state" role="status"></p>
+        <div id="source-freshness"></div>
+        <details id="activity" hidden>
+          <summary><span id="activity-label" role="status"></span></summary>
+          <ol id="activity-steps"></ol>
+        </details>
+      </div>
+      <div class="overview">
       <section id="progress" aria-labelledby="progress-title" hidden>
         <h3 id="progress-title">Avance (Jira)</h3>
         <p id="progress-global" role="status"></p>
+        <progress id="progress-bar" aria-labelledby="progress-global" hidden></progress>
         <ul id="progress-by-type" class="progress-list"></ul>
         <p id="progress-own"></p>
-        <p id="progress-review" role="alert" hidden></p>
+        <details id="progress-review" hidden>
+          <summary></summary>
+          <ul></ul>
+        </details>
         <p id="progress-explanation"></p>
       </section>
       <section id="attention" aria-labelledby="attention-title" hidden>
         <h3 id="attention-title">Trabajo que requiere atención</h3>
         <div id="attention-filters"></div>
       </section>
+      </div>
+      <p id="scope-counts"></p>
       <ul id="initiatives" class="initiatives"></ul>
-      <button id="retry-sync" type="button" class="btn" hidden>Reintentar consulta</button>
     </section>
     <section id="expand-scope" aria-labelledby="expand-title">
       <h2 id="expand-title">Ampliar el alcance</h2>
@@ -715,6 +789,9 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         full = urllib.parse.urlsplit(self.path).path
         if path == "/api/status":
             self._status()
+        elif path == "/api/activity":
+            rel = self.storage.latest_release()
+            self._json(200, self.coordinator.activity(rel["id"]) if rel else {})
         elif path == "/api/projects":
             self._projects()
         elif path == "/admin/settings":

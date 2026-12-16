@@ -8,6 +8,17 @@ from app.jira import JiraClient, JiraError
 
 
 class JiraCloudTests(unittest.TestCase):
+    def test_only_a_rejected_identity_check_reports_an_account_error(self):
+        client = JiraClient("https://redhat.atlassian.net", user="reader@example.test", token="fixture")
+        with mock.patch.object(client, "_get", side_effect=[
+            {"accountId": "123"}, JiraError("Forbidden", status=403),
+            JiraError("Unavailable", status=503), JiraError("Unauthorized", status=401)
+        ]):
+            self.assertIsNone(client.access_error())
+            self.assertIsNone(client.access_error())
+            self.assertIsNone(client.access_error())
+            self.assertIn("401", client.access_error())
+
     def test_children_follow_the_cloud_page_token(self):
         client = JiraClient("https://redhat.atlassian.net")
         with mock.patch.object(client, "_get", side_effect=[

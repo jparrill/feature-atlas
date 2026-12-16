@@ -156,6 +156,40 @@ class TestOpenStale(RefreshHttpBase):
 
 
 class TestManualRefresh(RefreshHttpBase):
+    def test_activity_tracks_real_work_without_triggering_another_pass(self):
+        self.assertEqual(get_json(self.base + "/api/activity"), (200, {}))
+        entered, resume = threading.Event(), threading.Event()
+        original = server.github.GithubClient.search_prs
+
+        def paused(client, key):
+            entered.set()
+            resume.wait(timeout=5)
+            return original(client, key)
+
+        with mock.patch.object(server.github.GithubClient, "search_prs", paused):
+            worker = threading.Thread(target=self.create, kwargs={
+                "name": "OCP 4.19", "branch_cut": "2026-12-31", "references": "OCPSTRAT-4135"})
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(timeout=5))
+                code, steps = get_json(self.base + "/api/activity")
+                self.assertEqual(code, 200)
+                self.assertEqual(steps["jira"]["state"], "done")
+                self.assertEqual(steps["github"]["state"], "running")
+                self.assertGreaterEqual(steps["github"]["total"], 1)
+                self.assertEqual(steps["map"]["state"], "pending")
+                self.assertNotIn("secret-token", json.dumps(steps))
+            finally:
+                resume.set()
+                worker.join(timeout=10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual({s["state"] for s in get_json(self.base + "/api/activity")[1].values()}, {"done"})
+        self.jira.fail = True
+        post_form(self.base + "/api/retry", {})
+        steps = get_json(self.base + "/api/activity")[1]
+        self.assertEqual(steps["jira"]["state"], "partial")
+        self.assertEqual(steps["github"]["state"], "done")
+
     def test_manual_refresh_updates_view(self):
         self.create(name="OCP 4.19", branch_cut="2026-12-31",
                     references="OCPSTRAT-4135")
@@ -176,14 +210,14 @@ class TestManualRefresh(RefreshHttpBase):
         lock = threading.Lock()
         real_run = server.run_refresh
 
-        def slow_run(storage, jc, rid_, gc=None):
+        def slow_run(storage, jc, rid_, gc=None, **kwargs):
             with lock:
                 active.append(1)
                 peak[0] = max(peak[0], len(active))
             time.sleep(0.3)
             with lock:
                 active.pop()
-            return real_run(storage, jc, rid_, gc)
+            return real_run(storage, jc, rid_, gc, **kwargs)
 
         with mock.patch.object(server, "run_refresh", side_effect=slow_run):
             rid = self.httpd.storage.latest_release()["id"]
@@ -209,10 +243,10 @@ class TestLateAddition(RefreshHttpBase):
         gate = threading.Event()
         real_run = server.run_refresh
 
-        def blocking_run(storage, jc, rid_, gc=None):
+        def blocking_run(storage, jc, rid_, gc=None, **kwargs):
             started.set()
             gate.wait(timeout=3)
-            return real_run(storage, jc, rid_, gc)
+            return real_run(storage, jc, rid_, gc, **kwargs)
 
         jc = server.FeatureAtlasHandler.jira_client
         gc = server.FeatureAtlasHandler.gh_client

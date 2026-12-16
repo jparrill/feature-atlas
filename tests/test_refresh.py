@@ -147,14 +147,14 @@ class TestCoordinator(RefreshBase):
         real_run = server.run_refresh
         lock = threading.Lock()
 
-        def fake_run(storage, jc, rid_, gc=None):
+        def fake_run(storage, jc, rid_, gc=None, **kwargs):
             with lock:
                 active.append(1)
                 peak[0] = max(peak[0], len(active))
             gate.wait(timeout=2)
             with lock:
                 active.pop()
-            return real_run(storage, jc, rid_, gc)
+            return real_run(storage, jc, rid_, gc, **kwargs)
 
         with mock.patch.object(server, "run_refresh", side_effect=fake_run):
             t1 = threading.Thread(
@@ -185,10 +185,10 @@ class TestCoordinator(RefreshBase):
         gate = threading.Event()
         real_run = server.run_refresh
 
-        def fake_run(storage, jc, rid_, gc=None):
+        def fake_run(storage, jc, rid_, gc=None, **kwargs):
             started.set()
             gate.wait(timeout=2)
-            return real_run(storage, jc, rid_, gc)
+            return real_run(storage, jc, rid_, gc, **kwargs)
 
         with mock.patch.object(server, "run_refresh", side_effect=fake_run):
             t = threading.Thread(

@@ -17,9 +17,10 @@ import urllib.request
 class JiraError(Exception):
     """Recoverable verification error: message is safe to show to the user."""
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, *, status=None):
         super().__init__(message)
         self.message = message
+        self.status = status
 
 
 class JiraClient:
@@ -41,9 +42,19 @@ class JiraClient:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise JiraError(f"Jira respondió {exc.code} {operation}") from exc
+            raise JiraError(f"Jira respondió {exc.code} {operation}", status=exc.code) from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise JiraError(f"No se pudo conectar con Jira: {type(exc).__name__}") from exc
+
+    def access_error(self) -> str | None:
+        """A missing Cloud issue alone cannot distinguish bad credentials from missing access."""
+        if self.base_url == "https://redhat.atlassian.net" and self.user and self.token:
+            try:
+                self._get("/rest/api/3/myself", "al comprobar la cuenta")
+            except JiraError as exc:
+                if exc.status == 401:
+                    return "Jira no reconoce la cuenta (401). Revisa el correo y el token en Configuración."
+        return None
 
     def fetch_issue(self, key: str) -> dict:
         """Fetch a single issue; returns sanitized {key,title,status,url}."""

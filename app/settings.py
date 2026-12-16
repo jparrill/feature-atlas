@@ -125,7 +125,7 @@ class IntegrationSettings:
 <title>Integraciones · Feature Atlas</title><link rel="stylesheet" href="{prefix}/static/app.css"></head>
 <body><header class="app-header"><a class="brand" href="{prefix}/">Feature Atlas</a></header>
 <main><h1>Configuración</h1>
-<p>Estas integraciones se aplican a todas las releases. Usa credenciales de solo lectura.</p>
+<p>Guarda Jira y GitHub por separado. Los cambios se aplican a todas las releases. Usa credenciales de solo lectura.</p>
 {notice}
 <section class="settings-panel" aria-labelledby="jira-settings"><h2 id="jira-settings">Jira</h2><p>{jira_status}</p>
 <form method="post" action="{prefix}/admin/settings">

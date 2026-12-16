@@ -29,6 +29,7 @@
   }
 
   function showForm() {
+    show($("#activity"), false);
     show($("#project-form"), true);
     show($("#project-view"), false);
     show($("#empty-state"), false);
@@ -99,7 +100,12 @@
         ? "Sin tareas computables"
         : prog.global.completed + "/" + prog.global.total +
           " (" + percentLabel(prog.global.percent) + ")");
-    // By-type list.
+    var bar = $("#progress-bar");
+    show(bar, prog.global.total > 0);
+    if (prog.global.total) {
+      bar.max = prog.global.total;
+      bar.value = prog.global.completed;
+    }
     var ul = $("#progress-by-type");
     ul.textContent = "";
     Object.keys(prog.by_type).forEach(function (t) {
@@ -121,13 +127,15 @@
     var rev = $("#progress-review");
     if (prog.review && prog.review.length) {
       rev.hidden = false;
-      rev.textContent = "Pendiente de revisión: " +
-        prog.review.map(function (r) {
-          return r.key + " (" + r.reason + ")";
-        }).join(", ");
+      rev.querySelector("summary").textContent = "Pendiente de revisión (" + prog.review.length + ")";
+      var missing = new Set((data.map?.initiatives || []).filter(i => i.error).map(i => i.key));
+      rev.querySelector("ul").innerHTML = prog.review.map(function (r) {
+        var reason = missing.has(r.key) ? "No se pudo leer en Jira" :
+          r.reason === "unknown_type" ? "Tipo sin clasificar" : "Estado sin clasificar";
+        return "<li>" + esc(r.key) + " · " + reason + "</li>";
+      }).join("");
     } else {
       rev.hidden = true;
-      rev.textContent = "";
     }
     // Explanation.
     $("#progress-explanation").textContent = prog.global.explanation || "";
@@ -141,14 +149,18 @@
     section.hidden = false;
     // One row per filter: label + count + the results with context.
     var container = $("#attention-filters");
+    var expanded = new Set(Array.from(container.querySelectorAll("details[open]"), d => d.dataset.filter));
     container.textContent = "";
     Object.keys(FILTER_LABELS).forEach(function (name) {
       var rows = att[name] || [];
       var detail = document.createElement("details");
       detail.className = "attention-filter";
       detail.dataset.filter = name;
+      detail.open = expanded.has(name);
       var summary = document.createElement("summary");
-      summary.textContent = FILTER_LABELS[name] + " (" + rows.length + ")";
+      var noGitHub = name === "unmerged_prs" && !rows.length &&
+        !data.sync.sources?.github?.last_ok_at;
+      summary.textContent = FILTER_LABELS[name] + (noGitHub ? " · Sin verificar" : " (" + rows.length + ")");
       detail.appendChild(summary);
       if (rows.length) {
         var ul = document.createElement("ul");
@@ -175,6 +187,10 @@
           ul.appendChild(li);
         });
         detail.appendChild(ul);
+      } else {
+        var message = document.createElement("p");
+        message.textContent = noGitHub ? "GitHub aún no se ha verificado." : "Sin coincidencias en el mapa actual.";
+        detail.appendChild(message);
       }
       container.appendChild(detail);
     });
@@ -191,26 +207,30 @@
     return label;
   }
 
-  // Builds one issue row. `node` comes from the map API; `depth` indents the
-  // row. The canonical link is always present, independent of expansion.
-  function issueRow(node, depth, kind, existing) {
+  function issueRow(node, path, kind, existing) {
     var li = existing || document.createElement("li");
     li.className = "node" + (node.manual ? " manual" : "");
     li.dataset.key = node.key;
-    var pad = ' style="padding-left:' + (depth * 1.25) + 'rem"';
-    var html = "";
-    html += '<button type="button" class="toggle" data-toggle="' + esc(node.key) +
-      '" aria-expanded="false" aria-label="Expandir ' + esc(node.key) + '">▸</button>';
-    html += '<a class="key" href="' + esc(node.url || "") + '" target="_blank" rel="noopener">' +
-      esc(node.key) + "</a>";
-    html += '<span class="title">' + esc(node.title || "") + "</span>";
+    var kids = (node.children || []).concat(node.related || []);
+    var prs = node.prs || [];
+    var open = openState.has(path);
+    var html = '<div class="issue-row">';
+    if (kids.length || prs.length) {
+      html += '<button type="button" class="toggle" data-toggle="' + esc(node.key) +
+        '" data-path="' + esc(path) + '" aria-expanded="' + open +
+        '" aria-label="Mostrar detalles de ' + esc(node.key) + '">▸</button>';
+    }
+    html += node.url ? '<a class="key" href="' + esc(node.url) + '" target="_blank" rel="noopener">' +
+      esc(node.key) + "</a>" : '<span class="key">' + esc(node.key) + "</span>";
+    html += '<span class="title">' + esc(node.title || node.error || "Sin título") + "</span>";
+    html += '<div class="issue-meta">';
     if (node.type) html += '<span class="type">' + esc(node.type) + "</span>";
-    html += '<span class="status">' + esc(node.status || "") + "</span>";
+    if (node.status) html += '<span class="status">' + esc(node.status) + "</span>";
     var tl = targetsLabel(node.targets);
-    if (tl) html += '<span class="targets">' + esc(tl) + "</span>";
+    if (tl && !node.error) html += '<span class="targets" data-target="' + esc(node.targets.state) + '">' + esc(tl) + "</span>";
     if (kind) html += '<span class="kind">' + esc(kind) + "</span>";
     if (node.manual) html += '<span class="manual-tag">manual</span>';
-    if (window.__delivery && window.__delivery[node.key]) {
+    if (!node.error && window.__delivery && window.__delivery[node.key]) {
       var dv = window.__delivery[node.key];
       html += '<span class="delivery delivery-' + esc(dv.state) +
         '" data-delivery="' + esc(dv.state) + '" title="' +
@@ -224,31 +244,29 @@
         '" target="_blank" rel="noopener">' + esc(b.key) + "</a> (" +
         esc(b.status || "estado desconocido") + ", " + esc(b.reason) + ")</span>";
     });
-    if (node.error) html += '<span class="error-text">' + esc(node.error) + "</span>";
-    li.innerHTML = html;
-    // Attach PRs (children of this node) as a nested subtree of PR rows.
-    var prs = node.prs || [];
-    if (prs.length) {
+    if (node.error) html += '<span class="error-text">' +
+      (/404/.test(node.error) ? "Revisar acceso o clave en Jira" : "No se pudo verificar en Jira") + '</span>';
+    li.innerHTML = html + "</div></div>";
+    if (kids.length || prs.length) {
       var ul = document.createElement("ul");
-      ul.className = "subtree prs";
-      prs.forEach(function (pr) {
-        ul.appendChild(prRow(pr, depth + 1));
+      ul.className = "subtree";
+      ul.hidden = !open;
+      prs.forEach(function (pr) { ul.appendChild(prRow(pr)); });
+      kids.forEach(function (child) {
+        var label = {doc: "documentación relacionada", relates: "relacionado", split: "división"};
+        ul.appendChild(issueRow(child, path + "/" + child.key, label[child.kind]));
       });
       li.appendChild(ul);
-      // Mark the toggle so the subtree counts as expandable.
-      var t = li.querySelector('[data-toggle]');
-      if (t) t.dataset.hasPrs = "1";
     }
     return li;
   }
 
   // Builds one PR row. Carries identity, branch, one of the four states and
   // the available review/CI/conflict/block signals (absent => not shown as OK).
-  function prRow(pr, depth) {
+  function prRow(pr) {
     var li = document.createElement("li");
     li.className = "node pr-node " + pr.state;
     li.dataset.pr = pr.repo + "#" + pr.number;
-    var pad = ' style="padding-left:' + (depth * 1.25) + 'rem"';
     var stateLabels = { draft: "borrador", open: "abierto",
                         merged: "fusionado", closed: "cerrado sin fusionar" };
     var html = "";
@@ -283,34 +301,8 @@
     return li;
   }
 
-  // Recursively renders a node's subtree as nested <ul> under `parentLi`.
-  // Keeps a per-node open state so collapse/expand is stable across renders.
-  function renderSubtree(node, parentEl, depth) {
-    var kids = (node.children || []).concat(node.related || []);
-    if (!kids.length) return;
-    var ul = document.createElement("ul");
-    ul.className = "subtree";
-    ul.hidden = true;
-    var anyOpen = false;
-    kids.forEach(function (child) {
-      var row = issueRow(child, depth + 1, child.kind === "doc" ?
-        "documentación relacionada" : child.kind === "relates" ?
-        "relacionado" : child.kind === "split" ? "división" : null);
-      if (openState[child.key]) {
-        ul.hidden = false;
-        anyOpen = true;
-      }
-      ul.appendChild(row);
-      renderSubtree(child, ul, depth + 1);
-    });
-    parentEl.appendChild(ul);
-    if (anyOpen) {
-      var t = parentEl.querySelector('[data-toggle="' + node.key + '"]');
-      if (t) { t.textContent = "▾"; t.setAttribute("aria-expanded", "true"); }
-    }
-  }
-
-  var openState = {};
+  // The same issue can occur on different branches.
+  var openState = new Set();
 
   var snapshot;
   function render(data) {
@@ -361,12 +353,13 @@
     renderAttention(data);
 
     if (data.sync.state === "syncing") {
-      state.textContent = "Sincronización en curso…";
+      state.textContent = "Pendiente de verificación";
     } else if (data.sync.state === "error" && !data.map) {
       state.textContent = "No se pudieron verificar las iniciativas. " +
         (data.sync.last_error || "Reintenta la consulta.");
       state.classList.add("error");
       show($("#retry-sync"), true);
+      show($("#manual-refresh"), false);
       data.items.forEach(function (i) {
         var li = document.createElement("li");
         li.innerHTML = '<span class="key">' + esc(i.key) + "</span> " +
@@ -374,9 +367,9 @@
         ul.appendChild(li);
       });
     } else if (data.sync.state === "stale") {
-      state.textContent = "Datos antiguos: se está actualizando en segundo plano.";
+      state.textContent = "Mostrando el último mapa disponible.";
     } else if (data.sync.state === "partial" || data.sync.state === "error") {
-      state.textContent = "Actualización parcial: alguna fuente no está disponible.";
+      state.textContent = "Actualización parcial · Se conservan los últimos datos disponibles.";
       state.classList.add("error");
     } else {
       state.textContent = "Mapa disponible";
@@ -386,10 +379,9 @@
         initiatives.forEach(function (init, index) {
           var current = ul.children[index];
           var existing = current && current.dataset.key === init.key ? current : null;
-          var row = issueRow(init, 0, null, existing);
+          var row = issueRow(init, init.key, null, existing);
           if (!current) ul.appendChild(row);
           else if (!existing) ul.replaceChild(row, current);
-          renderSubtree(init, row, 0);
         });
         while (ul.children.length > initiatives.length) ul.lastElementChild.remove();
       } else {
@@ -411,14 +403,16 @@
 
   function freshnessLabel(name, src) {
     if (!src) return "";
+    if (src.configured === false) return name + " · Sin configurar";
     var bits = [name];
     if (src.last_ok_at) {
-      bits.push("última consulta: " + src.last_ok_at);
-    } else {
+      bits.push("última consulta: " + new Date(src.last_ok_at).toLocaleString("es-ES",
+        {dateStyle: "short", timeStyle: "short"}));
+    } else if (!src.error) {
       bits.push("aún no verificado");
     }
     if (src.error) {
-      bits.push("fallo: " + src.error);
+      bits.push(src.error.replace(/^Jira respondió /, "Respuesta "));
     } else if (src.state === "stale") {
       bits.push("antiguo");
     } else if (src.state === "ok") {
@@ -432,122 +426,170 @@
     if (!el) return;
     var src = (sync && sync.sources) || {};
     var parts = [];
-    if (src.jira) parts.push(freshnessLabel("Jira", src.jira));
-    if (src.github) parts.push(freshnessLabel("GitHub", src.github));
-    el.textContent = parts.join("  |  ");
-    el.classList.toggle("stale", sync.state === "stale" || sync.state === "partial");
+    ["jira", "github"].forEach(function (id) {
+      if (!src[id]) return;
+      var name = id === "jira" ? "Jira" : "GitHub";
+      var status = src[id].configured === false ? "disabled" : src[id].error ? "error" : src[id].state;
+      parts.push('<span data-state="' + esc(status) + '">' + esc(freshnessLabel(name, src[id])) + "</span>");
+    });
+    el.innerHTML = parts.join("");
   }
 
-  function load() {
-    fetch(prefix + "/api/projects", { headers: { Accept: "application/json" } })
-      .then(function (r) { return r.json(); })
-      .then(render)
-      .catch(function () {
-        $("#sync-state").textContent = "No se pudo cargar el proyecto.";
+  var pending = false;
+  var running = false;
+  var timer, generation = 0;
+  var stepLabels = {running: "En curso", pending: "Pendiente", done: "Listo",
+    partial: "Incompleto", failed: "Error", disabled: "Sin configurar", blocked: "Sin datos"};
+
+  function stepLabel(id, step) {
+    if (id === "jira") {
+      if (step.detail === "account") return "Comprobando el acceso a Jira";
+      if (step.key) return "Consultando Jira · " + step.key;
+      return step.count == null ? "Consultar Jira" : "Jira · " + step.count + " tickets leídos";
+    }
+    if (id === "github") {
+      if (step.current) return (step.detail === "reviews" ? "Revisando PRs" : "Buscando PRs") +
+        " en GitHub · " + step.current + " de " + step.total;
+      return step.count == null ? "Consultar GitHub" : "GitHub · " + step.count + " PRs encontrados";
+    }
+    return step.state === "running" ? "Preparando el mapa" : "Mapa del trabajo";
+  }
+
+  function setBusy(busy) {
+    $("#manual-refresh").disabled = $("#retry-sync").disabled = busy;
+    $("#manual-refresh").textContent = busy ? "Actualizando…" : "Actualizar";
+    $("#retry-sync").textContent = busy ? "Reintentando…" : "Reintentar consulta";
+    $("#sync-panel").classList.toggle("refreshing", busy);
+    $("#new-project").disabled = pending;
+    $("#release-form button").disabled = $("#add-ref-form button").disabled = pending;
+  }
+
+  function renderActivity(steps) {
+    var panel = $("#activity");
+    var current = Object.keys(steps).find(id => steps[id].state === "running");
+    if (pending && !current) return;
+    if (!!current !== running) panel.open = !!current;
+    running = !!current;
+    setBusy(running || pending);
+    show(panel, Object.keys(steps).length > 0);
+    var failed = Object.values(steps).some(step => step.state === "failed");
+    var label = current ? "Sincronización en curso · " + ({jira: "Jira", github: "GitHub", map: "Mapa"})[current] :
+      failed ? "La actualización se interrumpió" : "Última actualización";
+    if ($("#activity-label").textContent !== label) $("#activity-label").textContent = label;
+    $("#activity-steps").innerHTML = Object.entries(steps).map(function ([id, step]) {
+      return '<li data-state="' + esc(step.state) + '"><strong>' + esc(stepLabels[step.state]) +
+        "</strong>" + esc(stepLabel(id, step)) + "</li>";
+    }).join("");
+  }
+
+  // Only poll progress while the server is working. Reading the cached map
+  // must never enqueue another refresh.
+  function schedule(delay) {
+    clearTimeout(timer);
+    var ticket = ++generation;
+    timer = setTimeout(async function () {
+      try {
+        if (document.hidden || (!pending && $("#project-view").hidden)) return;
+        var response = await fetch(prefix + "/api/activity", {cache: "no-store"});
+        if (!response.ok) throw new Error();
+        var steps = await response.json();
+        if (ticket !== generation || (!pending && $("#project-view").hidden)) return;
+        renderActivity(steps);
+        if (pending || running) return;
+        response = await fetch(prefix + "/api/projects?cached=1", {cache: "no-store"});
+        if (!response.ok) return;
+        var data = await response.json();
+        if (ticket === generation && !$("#project-view").hidden &&
+            JSON.stringify(data) !== snapshot) render(data);
+      } catch (_) {
+        if (ticket === generation && (pending || running)) {
+          $("#activity-label").textContent = "Sin conexión con el servidor · Reintentando…";
+        }
+      } finally {
+        if (ticket === generation) schedule(pending || running ? 1200 : 5000);
+      }
+    }, delay);
+  }
+
+  async function submit(path, form) {
+    if (pending) return;
+    clearErrors();
+    pending = true;
+    setBusy(true);
+    var panel = $("#activity");
+    (form || $("#sync-panel")).appendChild(panel);
+    running = false;
+    panel.open = false;
+    $("#activity-label").textContent = "Iniciando actualización…";
+    $("#activity-steps").textContent = "";
+    show(panel, true);
+    schedule(250);
+    try {
+      var response = await fetch(prefix + path, {
+        method: "POST", body: form ? new URLSearchParams(new FormData(form)) : null
       });
+      var data = await response.json();
+      if (!response.ok) {
+        if (!data.errors) throw new Error();
+        renderErrors(data.errors);
+        return;
+      }
+      if (form === $("#add-ref-form")) form.elements.reference.value = "";
+      render(data);
+    } catch (_) {
+      if (form) renderErrors([{field: form.id === "release-form" ? "name" : "reference",
+        message: "No se pudo confirmar la actualización."}]);
+      else $("#sync-state").textContent = "No se pudo confirmar la actualización.";
+    } finally {
+      pending = false;
+      $("#sync-panel").appendChild(panel);
+      show(panel, false);
+      setBusy(running);
+      schedule(0);
+    }
   }
 
   function wireToggle() {
     $("#initiatives").addEventListener("click", function (ev) {
       var btn = ev.target.closest("[data-toggle]");
       if (!btn) return;
-      var key = btn.getAttribute("data-toggle");
+      var path = btn.dataset.path;
       var li = btn.closest("li.node");
       var ul = li ? li.querySelector(":scope > ul.subtree") : null;
       if (!ul) return;
       var open = ul.hidden;
       ul.hidden = !open;
-      btn.textContent = open ? "▾" : "▸";
       btn.setAttribute("aria-expanded", open ? "true" : "false");
-      openState[key] = open;
+      if (open) openState.add(path);
+      else openState.delete(path);
     });
   }
 
   document.addEventListener("DOMContentLoaded", function () {
     $("#new-project").addEventListener("click", showForm);
     $("#empty-new").addEventListener("click", showForm);
-    var doRetry = function () {
-      fetch(prefix + "/api/retry", { method: "POST" })
-        .then(function (r) { return r.json(); })
-        .then(render)
-        .catch(function () { $("#sync-state").textContent = "El reintento falló."; });
-    };
+    var doRetry = function () { submit("/api/retry"); };
     $("#retry-sync").addEventListener("click", doRetry);
     var manual = $("#manual-refresh");
     if (manual) manual.addEventListener("click", doRetry);
     document.getElementById("release-form").addEventListener("submit", function (ev) {
       ev.preventDefault();
-      var form = ev.target;
-      var payload = new URLSearchParams();
-      payload.set("name", form.elements["name"].value);
-      payload.set("branch_cut", form.elements["branch_cut"].value);
-      payload.set("feature_freeze", form.elements["feature_freeze"].value);
-      payload.set("code_freeze", form.elements["code_freeze"].value);
-      payload.set("references", form.elements["references"].value);
-      fetch(prefix + "/api/releases", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: payload.toString(),
-      })
-        .then(function (r) {
-          return r.json().then(function (body) { return { ok: r.ok, body: body }; });
-        })
-        .then(function (res) {
-          if (!res.ok) { renderErrors(res.body.errors); return; }
-          showForm();
-          show($("#project-form"), false);
-          render(res.body);
-        })
-        .catch(function () { renderErrors([{ field: "name", message: "Error de red" }]); });
+      submit("/api/releases", ev.target);
     });
     document.getElementById("add-ref-form").addEventListener("submit", function (ev) {
       ev.preventDefault();
-      var form = ev.target;
-      var payload = new URLSearchParams();
-      payload.set("reference", form.elements["reference"].value);
-      payload.set("kind", form.elements["kind"].value);
-      clearErrors();
-      fetch(prefix + "/api/add-reference", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: payload.toString(),
-      })
-        .then(function (r) {
-          return r.json().then(function (body) { return { ok: r.ok, body: body }; });
-        })
-        .then(function (res) {
-          if (!res.ok) {
-            (res.body.errors || []).forEach(function (e) {
-              var p = document.querySelector('[data-error-for="' + e.field + '"]');
-              if (p) { p.textContent = e.message; p.hidden = false; }
-            });
-            return;
-          }
-          form.elements["reference"].value = "";
-          render(res.body);
-        })
-        .catch(function () {
-          var p = document.querySelector('[data-error-for="reference"]');
-          if (p) { p.textContent = "Error de red"; p.hidden = false; }
-        });
+      submit("/api/add-reference", ev.target);
     });
     wireToggle();
-    load();
-    async function poll() {
-      try {
-        if (document.hidden || $("#project-view").hidden) return;
-        var previous = snapshot;
-        var response = await fetch(prefix + "/api/projects?cached=1", {cache: "no-store"});
-        if (!response.ok) return;
-        var data = await response.json();
-        if (snapshot === previous && !$("#project-view").hidden &&
-            JSON.stringify(data) !== previous) render(data);
-      } catch (_) {
-        // Keep the last view until the next successful read.
-      } finally {
-        setTimeout(poll, 5000);
-      }
-    }
-    setTimeout(poll, 5000);
+    fetch(prefix + "/api/projects", {cache: "no-store"})
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if ($("#project-form").hidden) render(data);
+        schedule(0);
+      })
+      .catch(function () { $("#empty-state p").textContent = "No se pudo cargar el proyecto."; });
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) schedule(0);
+    });
   });
 })();

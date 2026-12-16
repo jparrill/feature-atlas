@@ -3,7 +3,7 @@
 Scenario `release`:
   1. open the app under the gate prefix
   2. activate #new-project -> #project-form appears with
-     #project-form-title == «Nueva release», no data created yet
+     #project-form-title == «New release», no data created yet
   3. fill and submit the form with valid data
   4. verify the visible result: header, initiatives (key/title/status/link)
   5. stop the server (simulated restart) and re-open the same storage:
@@ -83,7 +83,7 @@ def run_release() -> int:
         WebDriverWait(driver, 5).until(
             lambda d: d.find_element(By.ID, "project-form").is_displayed())
         title = driver.find_element(By.ID, "project-form-title")
-        assert title.text == "Nueva release", f"title: {title.text!r}"
+        assert title.text == "New release", f"title: {title.text!r}"
         # no persistent data created by merely opening the form
         with urllib.request.urlopen(harness.base + "/api/projects") as r:
             assert r.status == 200
@@ -108,7 +108,7 @@ def run_release() -> int:
         assert driver.find_element(By.ID, "release-name").text == "OCP 4.19"
         assert driver.find_element(By.ID, "m-branch-cut").text == "2026-12-31"
         days = driver.find_element(By.ID, "m-days").text
-        assert "días" in days or "hoy" in days, f"days: {days!r}"
+        assert "days" in days or "today" in days, f"days: {days!r}"
         assert driver.find_element(By.ID, "m-source").text == "manual"
         item = wait_visible(driver, By.CSS_SELECTOR, "#initiatives li")
         assert "OCPSTRAT-4135" in item.text
@@ -184,7 +184,7 @@ def run_scope() -> int:
         "CNTRLPLANE-5276": {"summary": "t", "status": "In Progress",
                             "type": "Task", "parent": "CNTRLPLANE-5197"},
         "OSDOCS-24798": {"summary": "Docs", "status": "New", "type": "Epic"},
-        "OCPSTRAT-9": {"summary": "Iniciativa de ejemplo", "status": "To Do",
+        "OCPSTRAT-9": {"summary": "Example initiative", "status": "To Do",
                        "type": "Feature"},
     }
 
@@ -218,7 +218,7 @@ def run_scope() -> int:
         assert "OCPSTRAT-4135" in init.text
         # counts line visible
         counts = driver.find_element(By.ID, "scope-counts").text
-        assert "Alcance:" in counts, counts
+        assert "Scope:" in counts, counts
 
         # expand the initiative: toggle reveals the epic child
         toggle = init.find_element(By.CSS_SELECTOR, "[data-toggle]")
@@ -408,7 +408,7 @@ def run_progress() -> int:
         assert "Story" in types and "Task" in types, types
         # own state line present
         own = driver.find_element(By.ID, "progress-own").text
-        assert "Épicas" in own and "Iniciativas" in own, own
+        assert "Epics" in own and "Initiatives" in own, own
         # explanation present
         expl = driver.find_element(By.ID, "progress-explanation").text
         assert "Jira" in expl, expl
@@ -553,7 +553,7 @@ def run_mvp() -> int:
                             "dev_links": [{"repo": "openshift/hypershift",
                                            "number": 10612}]},
         "OSDOCS-24798": {"summary": "Docs", "status": "New", "type": "Epic"},
-        "OCPSTRAT-9": {"summary": "Iniciativa de ejemplo", "status": "To Do",
+        "OCPSTRAT-9": {"summary": "Example initiative", "status": "To Do",
                        "type": "Feature"},
     }
     # follow-up-101: the 11 redhat.atlassian.net links pasted into the form are
@@ -561,7 +561,7 @@ def run_mvp() -> int:
     # succeeds for every root.
     for _n in ("3926", "3955", "2180", "3951", "4071", "4009",
                "3679", "3150", "3232", "3968"):
-        issues[f"OCPSTRAT-{_n}"] = {"summary": f"Iniciativa {_n}",
+        issues[f"OCPSTRAT-{_n}"] = {"summary": f"Initiative {_n}",
                                     "status": "In Progress",
                                     "type": "Feature",
                                     "target_versions": ["4.19"]}
@@ -631,7 +631,7 @@ def run_mvp() -> int:
             f"expected 11 references, got {len(created['references'])}"
         wait_visible(driver, By.CSS_SELECTOR, "#initiatives li.node")
         counts = driver.find_element(By.ID, "scope-counts").text
-        assert "Alcance:" in counts, counts
+        assert "Scope:" in counts, counts
 
         # 3. expand the scope
         driver.find_element(By.ID, "f-ref").send_keys("OCPSTRAT-9")
@@ -664,9 +664,9 @@ def run_mvp() -> int:
         filters = driver.find_elements(
             By.CSS_SELECTOR, ".attention-filter summary")
         labels = " ".join(f.text for f in filters)
-        assert "Objetivos ausentes" in labels
-        assert "Bloqueados" in labels
-        assert "PRs sin fusionar" in labels
+        assert "Missing targets" in labels
+        assert "Blocked" in labels
+        assert "Unmerged PRs" in labels
         # The unmerged PRs filter lists 10612 (open) with its ticket context.
         driver.find_elements(
             By.CSS_SELECTOR,

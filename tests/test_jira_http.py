@@ -67,7 +67,7 @@ def _issues():
             "type": "Story",
         },
         "OCPSTRAT-9": {
-            "summary": "Iniciativa de ejemplo", "status": "To Do",
+            "summary": "Example initiative", "status": "To Do",
             "type": "Feature",
         },
         "OCPBUGS-777": {

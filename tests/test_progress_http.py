@@ -6,7 +6,7 @@ Covers the acceptance criteria for jira-progress end to end: the
 ``/api/projects`` payload carries a ``progress`` block with global, by-type
 and own-state indicators; the percentage depends only on Jira (PR data is
 absent from the calculation); unknown types are flagged for review; and the
-«Sin tareas computables» state appears when there are no leaf tasks.
+«No eligible tasks» state appears when there are no leaf tasks.
 """
 
 import json

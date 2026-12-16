@@ -24,13 +24,13 @@ class TestNormalizeReference(unittest.TestCase):
     def test_unknown_source_rejected(self):
         key, err = release.normalize_reference("GITHUB-1")
         self.assertIsNone(key)
-        self.assertIn("Fuente no admitida", err)
+        self.assertIn("Unsupported source", err)
 
     def test_non_jira_host_rejected(self):
         key, err = release.normalize_reference(
             "https://other.example.com/browse/OCPSTRAT-1")
         self.assertIsNone(key)
-        self.assertIn("Fuente no admitida", err)
+        self.assertIn("Unsupported source", err)
 
     def test_redhat_atlassian_urls_accepted(self):
         # regression for follow-up-101: redhat.atlassian.net Jira links must pass
@@ -46,12 +46,12 @@ class TestNormalizeReference(unittest.TestCase):
     def test_malformed_key_rejected(self):
         key, err = release.normalize_reference("OCPSTRAT-")
         self.assertIsNone(key)
-        self.assertIn("Formato", err)
+        self.assertIn("format", err)
 
     def test_empty_rejected(self):
         key, err = release.normalize_reference("  ")
         self.assertIsNone(key)
-        self.assertIn("vacía", err)
+        self.assertIn("empty", err)
 
 
 class TestValidateRelease(unittest.TestCase):

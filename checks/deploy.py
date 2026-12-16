@@ -47,7 +47,7 @@ def main() -> int:
         page = urllib.request.urlopen(harness.url).read().decode()
         assert 'id="new-project"' in page
         assert 'id="project-form-title"' in page
-        assert "Nueva release" in page
+        assert "New release" in page
 
         created = _post(harness.base + "/api/releases", {
             "name": "OCP 4.19",

@@ -160,14 +160,14 @@ class TestPrNode(unittest.TestCase):
     def test_conflict_blocks_when_dirty(self):
         node = prmod.pr_node(_pr(mergeable=False, mergeable_state="dirty"), [])
         self.assertTrue(node["conflict"])
-        self.assertIn({"kind": "conflict", "reason": "conflictos de fusión"},
+        self.assertIn({"kind": "conflict", "reason": "merge conflicts"},
                       node["blockers"])
 
     def test_ci_failure_blocks(self):
         checks = {"total": 3, "completed": 3,
                   "statuses": {"success": 1, "failure": 2}}
         node = prmod.pr_node(_pr(checks=checks), [])
-        self.assertIn({"kind": "ci", "reason": "CI fallida"}, node["blockers"])
+        self.assertIn({"kind": "ci", "reason": "CI failed"}, node["blockers"])
 
     def test_provenance_and_keys(self):
         node = prmod.pr_node(_pr(), [{"key": "CNTRLPLANE-5200",

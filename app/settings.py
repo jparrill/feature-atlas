@@ -59,43 +59,43 @@ class IntegrationSettings:
 
     def save(self, source: str, form: dict, defaults: tuple) -> None:
         if source not in ("jira", "github"):
-            raise ValueError("Selecciona Jira o GitHub.")
+            raise ValueError("Select Jira or GitHub.")
         with self.path.with_name(".integration-settings.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             updated = self._load()
             if form.get("action") == "reset":
                 updated.pop(source, None)
             elif form.get("action") != "save":
-                raise ValueError("Acción de configuración desconocida.")
+                raise ValueError("Unknown settings action.")
             elif source == "jira":
                 previous = updated.get("jira", vars(defaults[0]))
                 base_url = form.get("base_url", "").strip().rstrip("/")
                 user = form.get("user", "").strip()
                 token = form.get("token", "").strip()
                 if base_url not in JIRA_SITES:
-                    raise ValueError("Selecciona una URL de Jira admitida.")
+                    raise ValueError("Select a supported Jira URL.")
                 if not user or len(user) > 254 or ":" in user or not user.isprintable():
-                    raise ValueError("Introduce un usuario de Jira válido.")
+                    raise ValueError("Enter a valid Jira username.")
                 if not token and (base_url, user) == (previous["base_url"], previous["user"]):
                     token = previous.get("token")
                 if not token:
-                    raise ValueError("Introduce un token para este sitio y usuario de Jira.")
+                    raise ValueError("Enter a token for this Jira site and user.")
                 updated["jira"] = {"base_url": base_url, "user": user, "token": token}
             else:
                 previous = updated.get("github", vars(defaults[1]))
                 repos = github.parse_repos(form.get("repos"))
                 if not repos or any(not REPOSITORY.fullmatch(repo) or repo.split("/")[1] in (".", "..") for repo in repos):
-                    raise ValueError("Introduce los repositorios permitidos como owner/name, separados por comas.")
+                    raise ValueError("Enter allowed repositories as a comma-separated list of owner/name pairs.")
                 token = form.get("token", "").strip()
                 if not token and previous["api_url"] == GITHUB_API:
                     token = previous.get("token")
                 if not token:
-                    raise ValueError("Introduce un token de GitHub de solo lectura.")
+                    raise ValueError("Enter a read-only GitHub token.")
                 updated["github"] = {"api_url": GITHUB_API, "repos": repos, "token": token}
             if source in updated:
                 token = updated[source]["token"]
                 if len(token) > 4096 or not token.isascii() or not token.isprintable():
-                    raise ValueError("Introduce un token válido.")
+                    raise ValueError("Enter a valid token.")
             # NamedTemporaryFile creates the file with mode 0600. Replace it
             # atomically so concurrent refreshes never see a partial change.
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent,
@@ -117,36 +117,36 @@ class IntegrationSettings:
             for site in JIRA_SITES
         )
         notice = (f'<p class="error" role="alert">{escape(error)}</p>' if error else
-                  '<p role="status">Cambios guardados. Se aplicarán en la próxima actualización.</p>' if saved else "")
-        jira_status = "Token configurado" if jira_client.token else "Sin token"
-        github_status = "Token configurado" if github_client.token else "Sin token"
+                  '<p role="status">Settings saved. They will take effect on the next refresh.</p>' if saved else "")
+        jira_status = "Token configured" if jira_client.token else "No token configured"
+        github_status = "Token configured" if github_client.token else "No token configured"
         return f"""<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Integraciones · Feature Atlas</title><link rel="stylesheet" href="{prefix}/static/app.css"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Integrations · Feature Atlas</title><link rel="stylesheet" href="{prefix}/static/app.css"></head>
 <body><header class="app-header"><a class="brand" href="{prefix}/">Feature Atlas</a></header>
-<main><h1>Configuración</h1>
-<p>Guarda Jira y GitHub por separado. Los cambios se aplican a todas las releases. Usa credenciales de solo lectura.</p>
+<main><h1>Settings</h1>
+<p>Save Jira and GitHub separately. Changes apply to all releases. Use read-only credentials.</p>
 {notice}
 <section class="settings-panel" aria-labelledby="jira-settings"><h2 id="jira-settings">Jira</h2><p>{jira_status}</p>
 <form method="post" action="{prefix}/admin/settings">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="source" value="jira">
-<div class="field"><label for="jira-site">Sitio de Jira</label>
+<div class="field"><label for="jira-site">Jira site</label>
 <select id="jira-site" name="base_url">{site_options}</select></div>
-<div class="field"><label for="jira-user">Usuario o correo de Jira</label>
+<div class="field"><label for="jira-user">Jira username or email</label>
 <input id="jira-user" name="user" value="{escape(jira_client.user or '')}" maxlength="254" required></div>
-<div class="field"><label for="jira-token">Token de Jira (en blanco para conservarlo)</label>
+<div class="field"><label for="jira-token">Jira token (leave blank to keep the current token)</label>
 <input id="jira-token" type="password" name="token" autocomplete="new-password" maxlength="4096"></div>
-<button type="submit" class="btn primary" name="action" value="save">Guardar Jira</button>
-<button type="submit" class="btn" name="action" value="reset" formnovalidate>Usar entorno para Jira</button>
+<button type="submit" class="btn primary" name="action" value="save">Save Jira</button>
+<button type="submit" class="btn" name="action" value="reset" formnovalidate>Use Jira environment settings</button>
 </form></section>
 <section class="settings-panel" aria-labelledby="github-settings"><h2 id="github-settings">GitHub</h2><p>{github_status}</p>
 <form method="post" action="{prefix}/admin/settings">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="source" value="github">
-<div class="field"><label for="github-repos">Repositorios permitidos, separados por comas</label>
+<div class="field"><label for="github-repos">Allowed repositories (owner/name, comma-separated)</label>
 <input id="github-repos" name="repos" value="{escape(', '.join(github_client.repos))}" required></div>
-<div class="field"><label for="github-token">Token de GitHub (en blanco para conservarlo)</label>
+<div class="field"><label for="github-token">GitHub token (leave blank to keep the current token)</label>
 <input id="github-token" type="password" name="token" autocomplete="new-password" maxlength="4096"></div>
-<button type="submit" class="btn primary" name="action" value="save">Guardar GitHub</button>
-<button type="submit" class="btn" name="action" value="reset" formnovalidate>Usar entorno para GitHub</button>
+<button type="submit" class="btn primary" name="action" value="save">Save GitHub</button>
+<button type="submit" class="btn" name="action" value="reset" formnovalidate>Use GitHub environment settings</button>
 </form></section>
-<p><a href="{prefix}/">Volver a la release</a></p></main></body></html>""".encode()
+<p><a href="{prefix}/">Back to release</a></p></main></body></html>""".encode()

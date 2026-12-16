@@ -29,7 +29,7 @@ def _parse_date(value: str, field: str, errors: list) -> str | None:
     try:
         parsed = _dt.date.fromisoformat(value)
     except ValueError:
-        errors.append({"field": field, "message": "Fecha no válida (formato AAAA-MM-DD)"})
+        errors.append({"field": field, "message": "Invalid date (use YYYY-MM-DD)"})
         return None
     return parsed.isoformat()
 
@@ -42,23 +42,23 @@ def normalize_reference(raw: str) -> tuple[str | None, str | None]:
     """
     text = (raw or "").strip()
     if not text:
-        return None, "Referencia vacía"
+        return None, "Reference is empty"
     if "://" in text:
         parsed = urlparse(text if "://" in text else "http://" + text)
         host = (parsed.hostname or "").lower()
         if not any(host == h or host.endswith("." + h) for h in JIRA_HOSTS):
-            return None, "Fuente no admitida: solo se aceptan referencias de Jira admitidas"
+            return None, "Unsupported source: use a supported Jira site"
         # /browse/<KEY>
         match = re.search(r"/browse/([A-Z][A-Z0-9]+-\d+)$", parsed.path.rstrip("/"))
         if not match:
-            return None, "Formato de URL no reconocido (se espera /browse/CLAVE)"
+            return None, "Invalid URL format (expected /browse/KEY)"
         key = match.group(1)
     else:
         key = text.upper()
         if not _KEY_RE.match(key):
-            return None, "Formato de clave no válido (se espera PREFIJO-NÚMERO)"
+            return None, "Invalid key format (expected PROJECT-NUMBER)"
         if not any(key.startswith(p + "-") for p in JIRA_PREFIXES):
-            return None, "Fuente no admitida: el prefijo de la clave no es un proyecto Jira reconocido"
+            return None, "Unsupported source: unknown Jira project key"
     return key, f"https://{JIRA_HOSTS[0]}/browse/{key}"
 
 
@@ -72,12 +72,12 @@ def validate_release(name: str, branch_cut: str, feature_freeze: str,
     errors: list[dict] = []
     name = (name or "").strip()
     if not name:
-        errors.append({"field": "name", "message": "El nombre o la versión de la release es obligatorio"})
+        errors.append({"field": "name", "message": "Enter a release name or version"})
 
     bc = _parse_date(branch_cut, "branch_cut", errors)
     if bc is None and (branch_cut or "").strip() == "":
         errors.append({"field": "branch_cut",
-                       "message": "La fecha de Branch Cut es obligatoria"})
+                       "message": "Enter the Branch Cut date"})
     ff = _parse_date(feature_freeze, "feature_freeze", errors)
     cf = _parse_date(code_freeze, "code_freeze", errors)
 
@@ -85,14 +85,14 @@ def validate_release(name: str, branch_cut: str, feature_freeze: str,
     for raw in references or []:
         key, url = normalize_reference(raw)
         if key is None:
-            errors.append({"field": "references", "message": url or "Referencia no válida"})
+            errors.append({"field": "references", "message": url or "Invalid reference"})
             continue
         if key not in refs:
             refs[key] = url  # equivalent references normalize to one entry
 
     if not refs and not errors:
         errors.append({"field": "references",
-                       "message": "Añade al menos una referencia OCPSTRAT"})
+                       "message": "Enter at least one OCPSTRAT reference"})
 
     if errors:
         return {"errors": errors, "value": None}

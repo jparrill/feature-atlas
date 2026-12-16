@@ -1,46 +1,57 @@
 # Feature Atlas
 
-Portal interno para descubrir y supervisar el trabajo asociado a una release
-de OpenShift a partir de referencias de Jira.
+Turn a list of OCPSTRAT keys or Jira URLs into an interactive OpenShift release
+map. Follow each initiative through its epics and tasks to GitHub pull requests,
+check progress and see when each source was last verified.
 
-## Estado
+Feature Atlas uses a Python standard-library server, SQLite and plain JavaScript.
+Discovery, reconciliation and progress calculations are deterministic. The
+application runs without an LLM, an inference service or a separate planning board.
 
-Primer recorrido ejecutable: crear y recuperar una release con su calendario,
-descubrimiento del alcance Jira, indicador de avance basado exclusivamente en
-Jira (spec §6.1), integración de GitHub (PRs asociados, su estado, procedencia
-y cobertura) y actualización en vivo (actualización en segundo plano al abrir,
-cadencia periódica configurable, actualización manual, fallos parciales
-independientes por fuente y reconciliación segura, spec §4.12–4.14).
+## Run locally
 
-## Puesta en marcha
+Use Python 3.12 or later and a writable data directory:
 
-```bash
-python3 -m app.server            # escucha en 0.0.0.0:8080
+```sh
+export FA_DATA_DIR="$HOME/.local/share/feature-atlas"
+mkdir -p "$FA_DATA_DIR"
+python3 -m app.server
 ```
 
-Ver la [guía del usuario](docs/user-guide.md) para crear una release y la
-[documentación operativa](docs/operations.md) para ejecución, almacenamiento,
-prefijo y configuración segura de fuentes.
+Open [localhost:8080](http://localhost:8080/). Configure read-only Jira and
+GitHub access using the [operations guide](docs/operations.md). Select
+**New release**, enter a release name and Branch Cut date, and paste one
+reference per line. See the [user guide](docs/user-guide.md) for navigation,
+filters and how to interpret incomplete results.
 
-## Build y tests (offline)
+## Verify offline
 
-```bash
-make build   # prepara y valida la aplicación ejecutable
-make test    # ejecuta la suite de tests
+```sh
+make build
+make test
+python3 -m checks.deploy
+python3 -m checks.functional mvp
 ```
 
-## Gates
+The browser checks use Selenium, Chromium and ChromeDriver. The Playwright
+suite also needs the Python Playwright package and its Chromium browser.
 
-Los gates se ejecutan desde la raíz del repositorio. El escenario
-`pull-requests` cubre la integración de GitHub (TQ-0004) y el escenario
-`progress` cubre el avance Jira (jira-progress):
+```sh
+python3 -m checks.browser mvp
+python3 -m checks.design mvp
+python3 -m unittest checks.test_playwright_release
+```
 
-| Gate | pull-requests | progress | refresh |
-|---|---|---|---|
-| unit | `python3 -m unittest tests.test_pr_associations` | `python3 -m unittest tests.test_progress` | `python3 -m unittest tests.test_refresh` |
-| integration | `python3 -m unittest tests.test_github_http` | `python3 -m unittest tests.test_progress_http` | `python3 -m unittest tests.test_refresh_http` |
-| build | `make build` | `make build` | `make build` |
-| deploy | `python3 -m checks.deploy` | `python3 -m checks.deploy` | `python3 -m checks.deploy` |
-| e2e | `python3 -m checks.browser pull-requests` | `python3 -m checks.browser progress` | `python3 -m checks.browser refresh` |
-| functional | `python3 -m checks.functional pull-requests` | `python3 -m checks.functional progress` | `python3 -m checks.functional refresh` |
-| design | `python3 -m checks.design pull-requests` | `python3 -m checks.design progress` | `python3 -m checks.design refresh` |
+For focused browser, functional or design checks, replace `mvp` with `release`,
+`scope`, `pull-requests`, `progress` or `refresh`. Tests use local HTTP fixtures
+and temporary storage. They do not need production tokens.
+
+## Project references
+
+- [Design](docs/design.md) and [acceptance criteria](spec.md)
+- [Domain evidence](decisions/validate-domain.md) and [original MVP review](decisions/review-real-release.md)
+- [MIT license](LICENSE)
+
+Use English for all repository content, including code, comments, UI text,
+tests, documentation, commit messages and pull requests. Preserve names and
+issue titles as supplied by the source systems.

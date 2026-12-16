@@ -7,14 +7,14 @@ map fixtures without HTTP, storage or sources.
 
 The project view offers at least three filters (spec §4.11):
 
-* **Objetivos ausentes** (``missing_targets``): epics (and any element)
+* **Missing targets** (``missing_targets``): epics (and any element)
   whose absence of a release target could be *confirmed* — a complete query
   found no target value (state ``missing``). A target that could not be
   queried (``unknown``), a mismatch or a multiple set is not a confirmed
   absence and is never returned by this filter.
-* **Elementos bloqueados** (``blocked``): work with known blockers,
+* **Blocked items** (``blocked``): work with known blockers,
   including external dependencies that block it (``blocks`` edges).
-* **PRs sin fusionar** (``unmerged_prs``): PRs in the draft, open or
+* **Unmerged PRs** (``unmerged_prs``): PRs in the draft, open or
   closed-without-merge states, each with its concrete state.
 
 Every result keeps enough context to identify its initiative, epic or
@@ -36,21 +36,21 @@ FILTER_UNMERGED_PRS = "unmerged_prs"
 
 # The target states that are NOT confirmed absences (spec §4.10): a
 # mismatch, a multiple set or an unqueryable target is a different
-# situation and must not be reported as "objetivo ausente".
+# situation and must not be reported as "missing target".
 _NON_ABSENT_TARGET_STATES = frozenset(
     {"ok", "mismatch", "multi", "unknown"})
 
-# The PR states that count as "sin fusionar" (spec §4.11): draft, open and
+# The PR states that count as "unmerged" (spec §4.11): draft, open and
 # closed without merging. ``merged`` is the only excluded state.
 _UNMERGED_PR_STATES = frozenset({"draft", "open", "closed"})
 
 
 def _unmerged_reason(state: str) -> str:
     return {
-        "draft": "PR en borrador sin fusionar",
-        "open": "PR abierto sin fusionar",
-        "closed": "PR cerrado sin fusionar",
-    }.get(state, "PR sin fusionar")
+        "draft": "Unmerged draft PR",
+        "open": "Unmerged open PR",
+        "closed": "PR closed without merging",
+    }.get(state, "Unmerged PR")
 
 
 def _walk(node: Mapping, path: list[str]):
@@ -87,7 +87,7 @@ def filter_missing_targets(map_data: Mapping) -> list[dict]:
             out.append({"key": node["key"],
                         "context": [node["key"]] if not path
                         else path + [node["key"]],
-                        "reason": "objetivo ausente"})
+                        "reason": "missing target"})
     return out
 
 
@@ -107,7 +107,7 @@ def filter_blocked(map_data: Mapping) -> list[dict]:
             out.append({"key": node["key"],
                         "context": [node["key"]] if not path
                         else path + [node["key"]],
-                        "reason": "bloqueado por dependencia externa",
+                        "reason": "blocked by an external dependency",
                         "blockers": list(blockers)})
     return out
 

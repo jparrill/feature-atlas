@@ -33,7 +33,7 @@ class JiraClient:
 
     def _get(self, path: str, operation: str) -> dict:
         if not self.base_url:
-            raise JiraError("Jira no está configurado (JIRA_BASE_URL ausente)")
+            raise JiraError("Jira is not configured (missing JIRA_BASE_URL)")
         req = urllib.request.Request(self.base_url + path, headers={"Accept": "application/json"})
         if self.user and self.token:
             raw = f"{self.user}:{self.token}".encode()
@@ -42,25 +42,25 @@ class JiraClient:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise JiraError(f"Jira respondió {exc.code} {operation}", status=exc.code) from exc
+            raise JiraError(f"Jira returned {exc.code} {operation}", status=exc.code) from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise JiraError(f"No se pudo conectar con Jira: {type(exc).__name__}") from exc
+            raise JiraError(f"Could not connect to Jira: {type(exc).__name__}") from exc
 
     def access_error(self) -> str | None:
         """A missing Cloud issue alone cannot distinguish bad credentials from missing access."""
         if self.base_url == "https://redhat.atlassian.net" and self.user and self.token:
             try:
-                self._get("/rest/api/3/myself", "al comprobar la cuenta")
+                self._get("/rest/api/3/myself", "during account verification")
             except JiraError as exc:
                 if exc.status == 401:
-                    return "Jira no reconoce la cuenta (401). Revisa el correo y el token en Configuración."
+                    return "Jira rejected the account (401). Check the email and token in Settings."
         return None
 
     def fetch_issue(self, key: str) -> dict:
         """Fetch a single issue; returns sanitized {key,title,status,url}."""
-        data = self._get(f"/rest/api/2/issue/{urllib.parse.quote(key, safe='')}", f"para {key}")
+        data = self._get(f"/rest/api/2/issue/{urllib.parse.quote(key, safe='')}", f"for {key}")
         fields = data.get("fields", {})
-        status = (fields.get("status") or {}).get("name") or "Desconocido"
+        status = (fields.get("status") or {}).get("name") or "Unknown"
         return {
             "key": data.get("key", key),
             "title": fields.get("summary") or "",
@@ -81,9 +81,9 @@ class JiraClient:
 
         Raises JiraError with a user-safe message on any failure.
         """
-        data = self._get(f"/rest/api/2/issue/{urllib.parse.quote(key, safe='')}", f"para {key}")
+        data = self._get(f"/rest/api/2/issue/{urllib.parse.quote(key, safe='')}", f"for {key}")
         fields = data.get("fields", {})
-        status = (fields.get("status") or {}).get("name") or "Desconocido"
+        status = (fields.get("status") or {}).get("name") or "Unknown"
         issue_type = (fields.get("issuetype") or {}).get("name")
         parent = (fields.get("parent") or {}).get("key")
         links = []
@@ -92,7 +92,7 @@ class JiraClient:
             # when incoming, it is inwardIssue.
             other = ln.get("outwardIssue") or ln.get("inwardIssue")
             if not other or not other.get("key"):
-                raise JiraError("Enlace Jira incompleto")
+                raise JiraError("Incomplete Jira link")
             links.append({
                 "key": other.get("key"),
                 "name": (ln.get("type") or {}).get(
@@ -145,7 +145,7 @@ class JiraClient:
             keys: dict[str, None] = {}
             tokens: set[str] = set()
             for _ in range(10):
-                data = self._get("/rest/api/3/search/jql?" + urllib.parse.urlencode(query), f"al buscar hijos de {key}")
+                data = self._get("/rest/api/3/search/jql?" + urllib.parse.urlencode(query), f"while looking up children of {key}")
                 issues = data.get("issues")
                 if not isinstance(issues, list) or any(not isinstance(issue, dict) or not issue.get("key") for issue in issues):
                     break
@@ -160,12 +160,12 @@ class JiraClient:
                     break
                 tokens.add(token)
                 query["nextPageToken"] = token
-            raise JiraError("Cobertura incompleta de hijos")
+            raise JiraError("Incomplete child results")
         encoded = urllib.parse.urlencode(query, quote_via=urllib.parse.quote)
-        data = self._get("/rest/api/2/search?" + encoded, f"al buscar hijos de {key}")
+        data = self._get("/rest/api/2/search?" + encoded, f"while looking up children of {key}")
         keys = [i["key"] for i in data["issues"] if i.get("key")]
         if data.get("startAt", 0) or data.get("total") != len(set(keys)) or len(keys) != len(data["issues"]):
-            raise JiraError("Cobertura incompleta de hijos")
+            raise JiraError("Incomplete child results")
         return keys
 
     def fetch_references(self, keys: list[str]) -> list[dict]:

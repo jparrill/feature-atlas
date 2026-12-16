@@ -28,7 +28,7 @@ DEFAULT_ISSUES = {
         "status": "In Progress",
     },
     "OCPSTRAT-9": {
-        "summary": "Iniciativa de ejemplo",
+        "summary": "Example initiative",
         "status": "To Do",
     },
 }

@@ -59,7 +59,7 @@ MAP = {
                                   blockers=[{"key": "EXT-1",
                                              "direction": "incoming",
                                              "status": "In Progress",
-                                             "reason": "dependencia externa abierta",
+                                             "reason": "open external dependency",
                                              "url": "https://jira/browse/EXT-1"}]),
                         ]),
               ]),
@@ -95,7 +95,7 @@ class TestMissingTargets(unittest.TestCase):
 
     def test_explanation(self):
         out = attention.filter_missing_targets(MAP)
-        self.assertEqual(out[0]["reason"], "objetivo ausente")
+        self.assertEqual(out[0]["reason"], "missing target")
 
 
 class TestBlocked(unittest.TestCase):
@@ -109,7 +109,7 @@ class TestBlocked(unittest.TestCase):
                           "CNTRLPLANE-5200"])
         self.assertTrue(row["blockers"])
         self.assertEqual(row["blockers"][0]["key"], "EXT-1")
-        self.assertEqual(row["reason"], "bloqueado por dependencia externa")
+        self.assertEqual(row["reason"], "blocked by an external dependency")
 
 
 class TestUnmergedPrs(unittest.TestCase):
@@ -143,7 +143,7 @@ class TestUnmergedPrs(unittest.TestCase):
         self.assertEqual(row["context"],
                          ["OCPSTRAT-4135", "CNTRLPLANE-5197",
                           "CNTRLPLANE-5198"])
-        self.assertEqual(row["reason"], "PR abierto sin fusionar")
+        self.assertEqual(row["reason"], "Unmerged open PR")
 
 
 class TestNoMutation(unittest.TestCase):

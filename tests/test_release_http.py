@@ -80,7 +80,7 @@ class TestReleaseHttp(ReleaseHttpTestBase):
         self.assertIn('id="new-project"', html)
         self.assertIn('id="project-form"', html)
         self.assertIn('id="project-form-title"', html)
-        self.assertIn("Nueva release", html)
+        self.assertIn("New release", html)
         self.assertIn(self.prefix + "/static/app.css", html)
 
     def test_static_assets_under_prefix(self):

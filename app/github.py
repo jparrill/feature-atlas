@@ -101,9 +101,9 @@ class GithubClient:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise GithubError(f"GitHub respondió {exc.code}") from exc
+            raise GithubError(f"GitHub returned {exc.code}") from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise GithubError(f"No se pudo conectar con GitHub: {type(exc).__name__}") from exc
+            raise GithubError(f"Could not connect to GitHub: {type(exc).__name__}") from exc
 
     def fetch_pr(self, repo: str, number: int) -> dict | None:
         """Fetch one PR; returns a sanitized PR dict or None for 404.
@@ -113,10 +113,10 @@ class GithubClient:
         GithubError so the caller can mark the association unverifiable.
         """
         if not self.api_url:
-            raise GithubError("GitHub no está configurado (GITHUB_API_URL ausente)")
+            raise GithubError("GitHub is not configured (missing GITHUB_API_URL)")
         if not is_authorized(repo, self.repos):
             raise GithubError(
-                f"Repositorio no autorizado: {repo}")
+                f"Repository not allowed: {repo}")
         url = f"{self.api_url}/repos/{repo}/pulls/{number}"
         try:
             data = self._request(url)
@@ -162,7 +162,7 @@ class GithubClient:
         must be presented as limited coverage, never as confirmed absence.
         """
         if not self.api_url:
-            raise GithubError("GitHub no está configurado (GITHUB_API_URL ausente)")
+            raise GithubError("GitHub is not configured (missing GITHUB_API_URL)")
         out: list[dict] = []
         complete = bool(self.repos)
         for repo in self.repos:
@@ -187,9 +187,9 @@ class GithubClient:
         empty "all good" signal.
         """
         if not self.api_url:
-            raise GithubError("GitHub no está configurado (GITHUB_API_URL ausente)")
+            raise GithubError("GitHub is not configured (missing GITHUB_API_URL)")
         if not is_authorized(repo, self.repos):
-            raise GithubError(f"Repositorio no autorizado: {repo}")
+            raise GithubError(f"Repository not allowed: {repo}")
         pr = pr or self.fetch_pr(repo, number)
         if pr is None or not pr.get("head_sha"):
             return None
@@ -217,9 +217,9 @@ class GithubClient:
     def reviews(self, repo: str, number: int, pr=None) -> dict | None:
         """Report individual reviews without inferring an overall approval."""
         if not self.api_url:
-            raise GithubError("GitHub no está configurado (GITHUB_API_URL ausente)")
+            raise GithubError("GitHub is not configured (missing GITHUB_API_URL)")
         if not is_authorized(repo, self.repos):
-            raise GithubError(f"Repositorio no autorizado: {repo}")
+            raise GithubError(f"Repository not allowed: {repo}")
         pr = pr or self.fetch_pr(repo, number)
         if pr is None:
             return None

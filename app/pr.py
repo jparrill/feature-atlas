@@ -182,10 +182,10 @@ def _blockers(pr: Mapping) -> list[dict]:
     if isinstance(checks, dict):
         failure = (checks.get("statuses") or {}).get("failure")
         if failure:
-            out.append({"kind": "ci", "reason": "CI fallida"})
+            out.append({"kind": "ci", "reason": "CI failed"})
     conflict = pr.get("conflict")
     if conflict is True:
-        out.append({"kind": "conflict", "reason": "conflictos de fusión"})
+        out.append({"kind": "conflict", "reason": "merge conflicts"})
     return out
 
 

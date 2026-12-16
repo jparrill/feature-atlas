@@ -21,7 +21,7 @@ A type or status not in the table is flagged for review and never
 silently classified as completed.
 
 Provisional assumption (subject to human review): the global percentage
-uses a single set of leaf tasks (tareas hoja) as the denominator, and the
+uses a single set of leaf tasks (leaf tasks) as the denominator, and the
 own completion state of epics and initiatives is shown separately and
 distinguishably from the progress of their descendants. Cancelled or
 discarded work is excluded only when an identifiable, approved rule
@@ -52,12 +52,12 @@ OCPBUGS_PREFIX = "OCPBUGS"
 
 # The provisional global percentage is computed over leaf tasks only.
 # "Leaf" = no formal-hierarchy children in the discovery (regardless of
-# scope: a task is a task). This is the "tareas hoja únicas" assumption.
+# scope: a task is a task). This is the "unique leaf tasks" assumption.
 LEAF_TYPES: frozenset[str] = frozenset({"Story", "Task"})
 
 # Indicator states.
 IND_OK = "ok"                    # computable percentage
-IND_NO_TASKS = "no_tasks"        # «Sin tareas computables»
+IND_NO_TASKS = "no_tasks"        # «No eligible tasks»
 IND_UNKNOWN_TYPE = "unknown_type"  # one or more types pending classification
 IND_REVIEW = "review"            # unknown statuses flagged for review
 
@@ -148,7 +148,7 @@ def leaf_keys(discovery: Mapping) -> list[str]:
 
 
 def _indicator(completed: int, total: int) -> dict:
-    """Build a per-indicator dict: completados, total, porcentaje, state."""
+    """Build a per-indicator dict: completed, total, percent, state."""
     if total == 0:
         return {"completed": 0, "total": 0, "percent": None,
                 "state": IND_NO_TASKS}
@@ -230,14 +230,14 @@ def compute_progress(discovery: Mapping, scope: Mapping | None = None) -> dict:
                       if classified[k]["completed"])
     global_ind = _indicator(g_completed, len(leaves))
     global_ind["explanation"] = (
-        "Porcentaje global sobre tareas hoja (Story/Task sin hijos). "
-        "Depende exclusivamente de Jira; PRs, revisiones y CI no lo modifican."
+        "Only leaf stories and tasks count towards progress. "
+        "Only Jira status counts, regardless of PRs, reviews or CI."
     )
 
     # By type.
     by_type: dict[str, dict] = {}
     for key, c in classified.items():
-        t = c["type"] or "desconocido"
+        t = c["type"] or "unknown"
         by_type.setdefault(t, {"completed": 0, "total": 0})
         by_type[t]["total"] += 1
         if c["completed"]:
@@ -246,7 +246,7 @@ def compute_progress(discovery: Mapping, scope: Mapping | None = None) -> dict:
         ind = _indicator(v["completed"], v["total"])
         by_type[t] = {**ind,
                       "review": sum(1 for c in classified.values()
-                                    if (c["type"] or "desconocido") == t
+                                    if (c["type"] or "unknown") == t
                                     and c["review"])}
 
     # Own state: epics and initiatives, separate from descendants.

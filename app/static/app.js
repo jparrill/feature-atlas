@@ -39,38 +39,38 @@
 
   function daysLabel(days) {
     if (days === null || days === undefined) return "—";
-    if (days < 0) return Math.abs(days) + " días de retraso";
-    if (days === 0) return "hoy";
-    return days + " días restantes";
+    if (days < 0) return Math.abs(days) + " days overdue";
+    if (days === 0) return "today";
+    return days + " days remaining";
   }
 
   var TARGET_LABELS = {
-    ok: "objetivo compatible",
-    missing: "objetivo ausente",
-    mismatch: "discrepancia de release",
-    multi: "múltiples objetivos",
-    unknown: "objetivo no verificable"
+    ok: "matching target",
+    missing: "missing target",
+    mismatch: "release mismatch",
+    multi: "multiple targets",
+    unknown: "target not verified"
   };
 
   var DELIVERY_LABELS = {
-    delivered: "entregada",
-    pending_jira: "pendiente de Jira",
-    pending_pr: "entrega pendiente",
-    branch_incompatible: "rama incompatible",
-    backport_pending: "backport pendiente",
-    without_pr: "terminada (sin PR)",
-    unverifiable: "no verificable"
+    delivered: "delivered",
+    pending_jira: "waiting for Jira",
+    pending_pr: "waiting for PRs",
+    branch_incompatible: "incompatible branch",
+    backport_pending: "waiting for backport",
+    without_pr: "complete (no PR required)",
+    unverifiable: "unverified"
   };
 
   var FILTER_LABELS = {
-    missing_targets: "Objetivos ausentes",
-    blocked: "Bloqueados",
-    unmerged_prs: "PRs sin fusionar"
+    missing_targets: "Missing targets",
+    blocked: "Blocked",
+    unmerged_prs: "Unmerged PRs"
   };
 
   var IND_STATE_LABELS = {
-    ok: "calculable",
-    no_tasks: "Sin tareas computables"
+    ok: "available",
+    no_tasks: "No eligible tasks"
   };
 
   function percentLabel(p) {
@@ -95,9 +95,9 @@
     section.hidden = false;
     // Global line.
     var g = $("#progress-global");
-    g.textContent = "Global (tareas hoja): " +
+    g.textContent = "Global (leaf tasks): " +
       (prog.global.state === "no_tasks"
-        ? "Sin tareas computables"
+        ? "No eligible tasks"
         : prog.global.completed + "/" + prog.global.total +
           " (" + percentLabel(prog.global.percent) + ")");
     var bar = $("#progress-bar");
@@ -117,21 +117,21 @@
     });
     // Own state: epics and initiatives, distinguishable from descendants.
     var own = $("#progress-own");
-    own.textContent = "Finalización propia — Épicas: " +
-      (prog.own_state.epics.state === "no_tasks" ? "Sin épicas"
+    own.textContent = "Own status — Epics: " +
+      (prog.own_state.epics.state === "no_tasks" ? "No epics"
         : prog.own_state.epics.completed + "/" + prog.own_state.epics.total) +
-      " · Iniciativas: " +
-      (prog.own_state.initiatives.state === "no_tasks" ? "Sin iniciativas"
+      " · Initiatives: " +
+      (prog.own_state.initiatives.state === "no_tasks" ? "No initiatives"
         : prog.own_state.initiatives.completed + "/" + prog.own_state.initiatives.total);
     // Review: unknown types/statuses flagged, never silent.
     var rev = $("#progress-review");
     if (prog.review && prog.review.length) {
       rev.hidden = false;
-      rev.querySelector("summary").textContent = "Pendiente de revisión (" + prog.review.length + ")";
+      rev.querySelector("summary").textContent = "Needs review (" + prog.review.length + ")";
       var missing = new Set((data.map?.initiatives || []).filter(i => i.error).map(i => i.key));
       rev.querySelector("ul").innerHTML = prog.review.map(function (r) {
-        var reason = missing.has(r.key) ? "No se pudo leer en Jira" :
-          r.reason === "unknown_type" ? "Tipo sin clasificar" : "Estado sin clasificar";
+        var reason = missing.has(r.key) ? "Could not read from Jira" :
+          r.reason === "unknown_type" ? "Unknown issue type" : "Unknown status";
         return "<li>" + esc(r.key) + " · " + reason + "</li>";
       }).join("");
     } else {
@@ -160,7 +160,7 @@
       var summary = document.createElement("summary");
       var noGitHub = name === "unmerged_prs" && !rows.length &&
         !data.sync.sources?.github?.last_ok_at;
-      summary.textContent = FILTER_LABELS[name] + (noGitHub ? " · Sin verificar" : " (" + rows.length + ")");
+      summary.textContent = FILTER_LABELS[name] + (noGitHub ? " · Not verified" : " (" + rows.length + ")");
       detail.appendChild(summary);
       if (rows.length) {
         var ul = document.createElement("ul");
@@ -172,24 +172,24 @@
           var label = "";
           if (name === "unmerged_prs" && r.pr) {
             label = r.pr.repo + "#" + r.pr.number + " (" +
-              (r.pr.state === "draft" ? "borrador"
-               : r.pr.state === "open" ? "abierto"
-               : r.pr.state === "closed" ? "cerrado sin fusionar"
+              (r.pr.state === "draft" ? "draft"
+               : r.pr.state === "open" ? "open"
+               : r.pr.state === "closed" ? "closed without merging"
                : r.pr.state) + ")";
           }
           li.innerHTML =
             '<a class="key" href="' + esc((r.pr && r.pr.url) ||
-              "https://jira.svc.redhat.com/browse/" + r.key) +
+              issueUrls.get(r.key) || "https://redhat.atlassian.net/browse/" + r.key) +
               '" target="_blank" rel="noopener">' +
               esc(label || r.key) + "</a>" +
             '<span class="attention-reason">' + esc(r.reason || "") + "</span>" +
-            (ctx ? '<span class="attention-context">' + esc(ctx) + "</span>" : "");
+            (ctx ? '<a class="attention-context" href="#' + esc(r.context[0]) + '">' + esc(ctx) + "</a>" : "");
           ul.appendChild(li);
         });
         detail.appendChild(ul);
       } else {
         var message = document.createElement("p");
-        message.textContent = noGitHub ? "GitHub aún no se ha verificado." : "Sin coincidencias en el mapa actual.";
+        message.textContent = noGitHub ? "GitHub has not been verified yet." : "No matches in the current map.";
         detail.appendChild(message);
       }
       container.appendChild(detail);
@@ -200,11 +200,18 @@
     if (!t) return "";
     var label = TARGET_LABELS[t.state] || t.state;
     if (t.state === "multi") {
-      label += t.includes_project ? " (incluye el objetivo del proyecto)"
-                                  : " (no incluye el objetivo del proyecto)";
+      label += t.includes_project ? " (includes this release)"
+                                  : " (does not include this release)";
     }
     if (t.values && t.values.length) label += ": " + t.values.join(", ");
     return label;
+  }
+
+  function branchProgress(ind) {
+    if (!ind?.total) return '<span class="no-tasks">No eligible tasks</span>';
+    return '<span class="ratio">' + percentLabel(ind.percent) + " · " +
+      ind.completed + "/" + ind.total + '</span><progress aria-label="Jira progress" max="' +
+      ind.total + '" value="' + ind.completed + '"></progress>';
   }
 
   function issueRow(node, path, kind, existing) {
@@ -213,48 +220,67 @@
     li.dataset.key = node.key;
     var kids = (node.children || []).concat(node.related || []);
     var prs = node.prs || [];
-    var open = openState.has(path);
+    var root = path === node.key;
+    var open = openState.get(path) ?? !!selected;
+    var url = issueUrls.get(node.key);
     var html = '<div class="issue-row">';
     if (kids.length || prs.length) {
       html += '<button type="button" class="toggle" data-toggle="' + esc(node.key) +
         '" data-path="' + esc(path) + '" aria-expanded="' + open +
-        '" aria-label="Mostrar detalles de ' + esc(node.key) + '">▸</button>';
+        '" aria-label="Toggle details for ' + esc(node.key) + '">▸</button>';
     }
-    html += node.url ? '<a class="key" href="' + esc(node.url) + '" target="_blank" rel="noopener">' +
-      esc(node.key) + "</a>" : '<span class="key">' + esc(node.key) + "</span>";
-    html += '<span class="title">' + esc(node.title || node.error || "Sin título") + "</span>";
-    html += '<div class="issue-meta">';
+    html += '<div class="issue-body"><div class="identity"><a class="key" href="' + esc(url) +
+      '" target="_blank" rel="noopener">' + esc(node.key) + "</a>";
     if (node.type) html += '<span class="type">' + esc(node.type) + "</span>";
-    if (node.status) html += '<span class="status">' + esc(node.status) + "</span>";
+    if (kind) html += '<span class="kind">' + esc(kind) + (node.in_scope ? "" : " · out of scope") + "</span>";
+    html += "</div>";
+    var title = esc(node.title || (node.error ? "Issue unavailable" : "Untitled"));
+    html += root && !selected ? '<a class="title" href="#' + esc(node.key) + '">' + title + " ↗</a>" :
+      '<span class="title">' + title + "</span>";
+    html += '<div class="issue-meta">';
+    if (node.status) html += '<span class="status' + (node.completed ? " done" : "") + '">' + esc(node.status) + "</span>";
+    if (node.assignee) html += '<span>' + esc(node.assignee) + "</span>";
+    if (root && node.children.length) html += '<span>' + node.children.length +
+      (node.children.length === 1 ? " child" : " children") + "</span>";
+    if (!root && node.children.length) html += branchProgress(node.progress);
+    var prCount = node.pr_total ?? prs.length;
+    if (prCount) html += '<span>' + prCount + (prCount === 1 ? " PR" : " PRs") + "</span>";
+    else if (!kind && !node.error && (selected || node.pr_state === "absent")) {
+      html += '<span>' + ({absent: "No PRs found", unverified: "PRs not checked",
+        unverifiable: "PRs not verified"})[node.pr_state] + "</span>";
+    }
     var tl = targetsLabel(node.targets);
-    if (tl && !node.error) html += '<span class="targets" data-target="' + esc(node.targets.state) + '">' + esc(tl) + "</span>";
-    if (kind) html += '<span class="kind">' + esc(kind) + "</span>";
+    if (tl && !node.error && (node.type === "Epic" || node.targets.values.length || (selected && root)))
+      html += '<span class="targets" data-target="' + esc(node.targets.state) + '">' + esc(tl) + "</span>";
     if (node.manual) html += '<span class="manual-tag">manual</span>';
-    if (!node.error && window.__delivery && window.__delivery[node.key]) {
-      var dv = window.__delivery[node.key];
+    if (!node.error && !kind && project.delivery?.[node.key]) {
+      var dv = project.delivery[node.key];
       html += '<span class="delivery delivery-' + esc(dv.state) +
         '" data-delivery="' + esc(dv.state) + '" title="' +
         esc(dv.reasons && dv.reasons.length
             ? dv.reasons.map(function (r) { return r.reason; }).join("; ")
             : "") + '">' +
-        esc(DELIVERY_LABELS[dv.state] || dv.state) + "</span>";
+        "Delivery: " + esc(DELIVERY_LABELS[dv.state] || dv.state) + "</span>";
     }
     (node.blockers || []).forEach(function (b) {
-      html += '<span class="blocker">bloqueado por <a href="' + esc(b.url || "") +
+      html += '<span class="blocker">blocked by <a href="' + esc(b.url || "") +
         '" target="_blank" rel="noopener">' + esc(b.key) + "</a> (" +
-        esc(b.status || "estado desconocido") + ", " + esc(b.reason) + ")</span>";
+        esc(b.status || "unknown status") + ", " + esc(b.reason) + ")</span>";
     });
     if (node.error) html += '<span class="error-text">' +
-      (/404/.test(node.error) ? "Revisar acceso o clave en Jira" : "No se pudo verificar en Jira") + '</span>';
-    li.innerHTML = html + "</div></div>";
+      (/404/.test(node.error) ? "Check Jira access or issue key" : "Could not verify in Jira") + '</span>';
+    html += "</div></div>";
+    if (root) html += '<div class="branch-progress"><span class="caption">Jira progress</span>' +
+      branchProgress(node.progress) + "</div>";
+    li.innerHTML = html + "</div>";
     if (kids.length || prs.length) {
       var ul = document.createElement("ul");
       ul.className = "subtree";
       ul.hidden = !open;
       prs.forEach(function (pr) { ul.appendChild(prRow(pr)); });
       kids.forEach(function (child) {
-        var label = {doc: "documentación relacionada", relates: "relacionado", split: "división"};
-        ul.appendChild(issueRow(child, path + "/" + child.key, label[child.kind]));
+        var label = {doc: "related documentation", relates: "related", split: "split", other: "related"};
+        ul.appendChild(issueRow(child, path + "/" + (child.kind || "child") + ":" + child.key, label[child.kind]));
       });
       li.appendChild(ul);
     }
@@ -267,46 +293,86 @@
     var li = document.createElement("li");
     li.className = "node pr-node " + pr.state;
     li.dataset.pr = pr.repo + "#" + pr.number;
-    var stateLabels = { draft: "borrador", open: "abierto",
-                        merged: "fusionado", closed: "cerrado sin fusionar" };
-    var html = "";
+    var stateLabels = { draft: "draft", open: "open",
+                        merged: "merged", closed: "closed without merging" };
+    var html = '<div class="pr-info">';
     html += '<span class="pr-badge">PR</span>';
     html += '<a class="key" href="' + esc(pr.url || "") + '" target="_blank" rel="noopener">' +
       esc(pr.repo) + "#" + esc(pr.number) + "</a>";
     html += '<span class="title">' + esc(pr.title || "") + "</span>";
     html += '<span class="pr-state">' + esc(stateLabels[pr.state] || pr.state) + "</span>";
     if (pr.base_ref) html += '<span class="pr-branch">→ ' + esc(pr.base_ref) + "</span>";
+    if (pr.keys?.length > 1) html += '<span class="shared">Shared: ' + esc(pr.keys.join(", ")) + "</span>";
     (pr.provenance || []).forEach(function (p) {
       html += '<span class="provenance">' +
-        (p === "dev_link" ? "enlace explícito" : "descubierta por texto") +
+        (p === "dev_link" ? "explicit link" : "text match") +
         "</span>";
     });
     // Review signal (only when available).
     if (pr.review && pr.review.decision) {
-      html += '<span class="pr-review">revisión: ' + esc(pr.review.decision) + "</span>";
+      html += '<span class="pr-review">review: ' + esc(pr.review.decision) + "</span>";
     }
     // CI signal (only when available).
     if (pr.checks && pr.checks.statuses) {
       var st = pr.checks.statuses;
-      if (st.failure) html += '<span class="pr-ci fail">CI fallida (' + st.failure + ")</span>";
-      else if (st.success) html += '<span class="pr-ci ok">CI en verde</span>';
-    }
-    // Conflict signal.
-    if (pr.conflict === true) html += '<span class="pr-conflict">conflictos</span>';
-    // Blockers.
+      if (st.failure) html += '<span class="pr-ci fail">CI failed (' + st.failure + ")</span>";
+      else if (st.pending) html += '<span class="pr-ci">CI pending</span>';
+      else if (st.success && st.success === pr.checks.total) html += '<span class="pr-ci ok">CI passed</span>';
+      else html += '<span class="pr-ci">CI inconclusive</span>';
+    } else html += '<span class="pr-ci">CI not verified</span>';
     (pr.blockers || []).forEach(function (b) {
-      html += '<span class="blocker">' + esc(b.reason) + "</span>";
+      if (b.kind !== "ci") html += '<span class="blocker">' + esc(b.reason) + "</span>";
     });
-    li.innerHTML = html;
+    html += '</div><dl class="participants">';
+    function people(label, names) {
+      if (names?.length) html += "<dt>" + label + "</dt><dd>" + esc(names.map(n => "@" + n).join(", ")) + "</dd>";
+    }
+    people("Author", pr.author && [pr.author]);
+    people("Assignees", pr.assignees);
+    people("Review requested", pr.requested_reviewers);
+    people("Reviews", Object.entries(pr.review?.latest || {}).map(([user, state]) => user + " (" + state + ")"));
+    li.innerHTML = html + "</dl>";
     return li;
   }
 
   // The same issue can occur on different branches.
-  var openState = new Set();
+  var openState = new Map();
+  var issueUrls = new Map();
+  var project, selected = "";
+
+  function renderSections() {
+    var roots = project.map?.initiatives || [];
+    var next = roots.find(r => r.key === location.hash.slice(1))?.key || "";
+    if (selected !== next) openState.clear();
+    selected = next;
+    show($("#overview"), !selected);
+    show($("#branch-actions"), !!selected);
+    $("#initiatives").classList.toggle("detail", !!selected);
+    var entries = [{key: "map", title: "Map", progress: project.progress?.global}, ...roots];
+    var picker = $("#section-picker");
+    picker.textContent = "";
+    $("#section-links").innerHTML = entries.map(function (entry) {
+      var active = entry.key === (selected || "map");
+      var label = entry.key === "map" ? entry.title : entry.key + (entry.title ? " · " + entry.title : "");
+      var percent = percentLabel(entry.progress?.percent);
+      picker.add(new Option(label + " · " + percent, entry.key, false, active));
+      return '<a href="#' + esc(entry.key) + '" title="' + esc(label) + '"' +
+        (active ? ' aria-current="page"' : "") + '><span>' +
+        (entry.title && entry.key !== "map" ? '<small>' + esc(entry.key) + "</small>" : "") +
+        esc(entry.title || entry.key) + "</span><b>" + percent + "</b></a>";
+    }).join("");
+    Array.from($("#initiatives").children).forEach(function (row, index) {
+      var root = roots[index];
+      if (!root) return;
+      show(row, !selected || selected === root.key);
+      if (!row.hidden) issueRow(root, root.key, null, row);
+    });
+  }
 
   var snapshot;
   function render(data) {
     snapshot = JSON.stringify(data);
+    project = data;
     show($("#project-form"), false);
     show($("#empty-state"), false);
     if (!data.release) {
@@ -319,16 +385,16 @@
     $("#release-name").textContent = h.release;
     $("#m-branch-cut").textContent = h.branch_cut || "—";
     var nm = h.next_milestone;
-    $("#m-next").textContent = nm ? nm.label + " (" + nm.date + ")" : "sin hitos configurados";
+    $("#m-next").textContent = nm ? nm.label + " (" + nm.date + ")" : "No upcoming milestones";
     $("#m-days").textContent = daysLabel(h.days_remaining);
     $("#m-source").textContent = h.source;
 
     var ms = h.milestones.map(function (m) {
       var overdue = m.date < new Date().toISOString().slice(0, 10);
       return '<span class="' + (overdue ? "overdue" : "") + '">' +
-        m.label + " " + m.date + (overdue ? " (vencido)" : "") + "</span>";
+        m.label + " " + m.date + (overdue ? " (overdue)" : "") + "</span>";
     });
-    $("#milestone-list").innerHTML = ms.join(" · ");
+    $("#milestone-list").innerHTML = ms.join("");
 
     var state = $("#sync-state");
     var ul = $("#initiatives");
@@ -342,21 +408,26 @@
 
     var counts = $("#scope-counts");
     if (data.counts) {
-      counts.textContent = "Alcance: " + data.counts.scope_total +
-        " · Relacionados (fuera de alcance): " + data.counts.related_total;
+      counts.textContent = "Scope: " + data.counts.scope_total +
+        " · Related (out of scope): " + data.counts.related_total;
     } else {
       counts.textContent = "";
     }
 
     renderProgress(data);
-    window.__delivery = data.delivery || null;
+    issueUrls.clear();
+    (initiatives || []).forEach(function index(node) {
+      issueUrls.set(node.key, node.url || "https://redhat.atlassian.net/browse/" + node.key);
+      node.children.forEach(index);
+      node.related.forEach(index);
+    });
     renderAttention(data);
 
     if (data.sync.state === "syncing") {
-      state.textContent = "Pendiente de verificación";
+      state.textContent = "Waiting for verification";
     } else if (data.sync.state === "error" && !data.map) {
-      state.textContent = "No se pudieron verificar las iniciativas. " +
-        (data.sync.last_error || "Reintenta la consulta.");
+      state.textContent = "Could not verify the initiatives. " +
+        (data.sync.last_error || "Please try again.");
       state.classList.add("error");
       show($("#retry-sync"), true);
       show($("#manual-refresh"), false);
@@ -367,21 +438,17 @@
         ul.appendChild(li);
       });
     } else if (data.sync.state === "stale") {
-      state.textContent = "Mostrando el último mapa disponible.";
+      state.textContent = "Showing the last available map.";
     } else if (data.sync.state === "partial" || data.sync.state === "error") {
-      state.textContent = "Actualización parcial · Se conservan los últimos datos disponibles.";
+      state.textContent = "Partial refresh · Showing the latest available data.";
       state.classList.add("error");
     } else {
-      state.textContent = "Mapa disponible";
+      state.textContent = "Map ready";
     }
     if (data.map || data.sync.state === "ok") {
       if (initiatives && initiatives.length) {
         initiatives.forEach(function (init, index) {
-          var current = ul.children[index];
-          var existing = current && current.dataset.key === init.key ? current : null;
-          var row = issueRow(init, init.key, null, existing);
-          if (!current) ul.appendChild(row);
-          else if (!existing) ul.replaceChild(row, current);
+          if (!ul.children[index]) ul.appendChild(document.createElement("li"));
         });
         while (ul.children.length > initiatives.length) ul.lastElementChild.remove();
       } else {
@@ -399,24 +466,25 @@
         });
       }
     }
+    renderSections();
   }
 
   function freshnessLabel(name, src) {
     if (!src) return "";
-    if (src.configured === false) return name + " · Sin configurar";
+    if (src.configured === false) return name + " · Not configured";
     var bits = [name];
     if (src.last_ok_at) {
-      bits.push("última consulta: " + new Date(src.last_ok_at).toLocaleString("es-ES",
+      bits.push("last successful check: " + new Date(src.last_ok_at).toLocaleString("en-GB",
         {dateStyle: "short", timeStyle: "short"}));
     } else if (!src.error) {
-      bits.push("aún no verificado");
+      bits.push("not checked yet");
     }
     if (src.error) {
-      bits.push(src.error.replace(/^Jira respondió /, "Respuesta "));
+      bits.push(src.error.replace(/^Jira returned /, "HTTP "));
     } else if (src.state === "stale") {
-      bits.push("antiguo");
+      bits.push("stale");
     } else if (src.state === "ok") {
-      bits.push("al día");
+      bits.push("up to date");
     }
     return bits.join(" · ");
   }
@@ -438,27 +506,27 @@
   var pending = false;
   var running = false;
   var timer, generation = 0;
-  var stepLabels = {running: "En curso", pending: "Pendiente", done: "Listo",
-    partial: "Incompleto", failed: "Error", disabled: "Sin configurar", blocked: "Sin datos"};
+  var stepLabels = {running: "Running", pending: "Pending", done: "Done",
+    partial: "Incomplete", failed: "Error", disabled: "Not configured", blocked: "No data"};
 
   function stepLabel(id, step) {
     if (id === "jira") {
-      if (step.detail === "account") return "Comprobando el acceso a Jira";
-      if (step.key) return "Consultando Jira · " + step.key;
-      return step.count == null ? "Consultar Jira" : "Jira · " + step.count + " tickets leídos";
+      if (step.detail === "account") return "Checking Jira access";
+      if (step.key) return "Reading Jira · " + step.key;
+      return step.count == null ? "Read Jira" : "Jira · " + step.count + " issues read";
     }
     if (id === "github") {
-      if (step.current) return (step.detail === "reviews" ? "Revisando PRs" : "Buscando PRs") +
-        " en GitHub · " + step.current + " de " + step.total;
-      return step.count == null ? "Consultar GitHub" : "GitHub · " + step.count + " PRs encontrados";
+      if (step.current) return (step.detail === "reviews" ? "Checking PRs" : "Finding PRs") +
+        " on GitHub · " + step.current + " of " + step.total;
+      return step.count == null ? "Check GitHub" : "GitHub · " + step.count + " PRs found";
     }
-    return step.state === "running" ? "Preparando el mapa" : "Mapa del trabajo";
+    return step.state === "running" ? "Building the work map" : "Work map";
   }
 
   function setBusy(busy) {
     $("#manual-refresh").disabled = $("#retry-sync").disabled = busy;
-    $("#manual-refresh").textContent = busy ? "Actualizando…" : "Actualizar";
-    $("#retry-sync").textContent = busy ? "Reintentando…" : "Reintentar consulta";
+    $("#manual-refresh").textContent = busy ? "Refreshing…" : "Refresh";
+    $("#retry-sync").textContent = busy ? "Retrying…" : "Retry";
     $("#sync-panel").classList.toggle("refreshing", busy);
     $("#new-project").disabled = pending;
     $("#release-form button").disabled = $("#add-ref-form button").disabled = pending;
@@ -473,8 +541,8 @@
     setBusy(running || pending);
     show(panel, Object.keys(steps).length > 0);
     var failed = Object.values(steps).some(step => step.state === "failed");
-    var label = current ? "Sincronización en curso · " + ({jira: "Jira", github: "GitHub", map: "Mapa"})[current] :
-      failed ? "La actualización se interrumpió" : "Última actualización";
+    var label = current ? "Refreshing · " + ({jira: "Jira", github: "GitHub", map: "Map"})[current] :
+      failed ? "Refresh interrupted" : "Last refresh";
     if ($("#activity-label").textContent !== label) $("#activity-label").textContent = label;
     $("#activity-steps").innerHTML = Object.entries(steps).map(function ([id, step]) {
       return '<li data-state="' + esc(step.state) + '"><strong>' + esc(stepLabels[step.state]) +
@@ -503,7 +571,7 @@
             JSON.stringify(data) !== snapshot) render(data);
       } catch (_) {
         if (ticket === generation && (pending || running)) {
-          $("#activity-label").textContent = "Sin conexión con el servidor · Reintentando…";
+          $("#activity-label").textContent = "Connection lost · Retrying…";
         }
       } finally {
         if (ticket === generation) schedule(pending || running ? 1200 : 5000);
@@ -520,7 +588,7 @@
     (form || $("#sync-panel")).appendChild(panel);
     running = false;
     panel.open = false;
-    $("#activity-label").textContent = "Iniciando actualización…";
+    $("#activity-label").textContent = "Starting refresh…";
     $("#activity-steps").textContent = "";
     show(panel, true);
     schedule(250);
@@ -535,11 +603,15 @@
         return;
       }
       if (form === $("#add-ref-form")) form.elements.reference.value = "";
+      if (form === $("#release-form")) {
+        openState.clear();
+        history.replaceState(null, "", location.pathname + location.search);
+      }
       render(data);
     } catch (_) {
       if (form) renderErrors([{field: form.id === "release-form" ? "name" : "reference",
-        message: "No se pudo confirmar la actualización."}]);
-      else $("#sync-state").textContent = "No se pudo confirmar la actualización.";
+        message: "Could not confirm the refresh."}]);
+      else $("#sync-state").textContent = "Could not confirm the refresh.";
     } finally {
       pending = false;
       $("#sync-panel").appendChild(panel);
@@ -560,8 +632,20 @@
       var open = ul.hidden;
       ul.hidden = !open;
       btn.setAttribute("aria-expanded", open ? "true" : "false");
-      if (open) openState.add(path);
-      else openState.delete(path);
+      openState.set(path, open);
+    });
+    $("#section-picker").addEventListener("change", ev => { location.hash = ev.target.value; });
+    window.addEventListener("hashchange", function () {
+      if (!project?.release) return;
+      renderSections();
+      window.scrollTo(0, 0);
+    });
+    $("#branch-actions").addEventListener("click", function (ev) {
+      if (!ev.target.matches("button")) return;
+      var open = ev.target.id === "expand-all";
+      document.querySelectorAll("#initiatives > li:not([hidden]) [data-toggle]").forEach(function (button) {
+        if (button.getAttribute("aria-expanded") !== String(open)) button.click();
+      });
     });
   }
 
@@ -587,7 +671,7 @@
         if ($("#project-form").hidden) render(data);
         schedule(0);
       })
-      .catch(function () { $("#empty-state p").textContent = "No se pudo cargar el proyecto."; });
+      .catch(function () { $("#empty-state p").textContent = "Could not load the project."; });
     document.addEventListener("visibilitychange", function () {
       if (!document.hidden) schedule(0);
     });

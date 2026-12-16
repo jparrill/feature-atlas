@@ -373,7 +373,7 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
                                if previous else discovery)
             storage.save_sync_items(release_id, verified)
         reason = next((i["error"] for i in items if i.get("error")),
-                      "Cobertura Jira incompleta")
+                      "Incomplete Jira results")
         if check_access:
             if report:
                 report("jira", detail="account")
@@ -424,7 +424,7 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
                 storage.save_prs(release_id, {"prs": prs, "associations": associations,
                                               "coverage": coverage})
             storage.save_source_state(release_id, GITHUB_SOURCE,
-                                      error="GitHub no verificable", complete=False)
+                                      error="GitHub results could not be verified", complete=False)
             log.warning("GitHub refresh failed for release %s", release_id)
         else:
             storage.save_prs(release_id, {
@@ -655,7 +655,7 @@ def _serve_project(storage: Storage, release_id: int) -> dict:
 
 
 PAGE = """<!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -666,60 +666,68 @@ PAGE = """<!doctype html>
 <header class="app-header">
   <a class="brand" href="{prefix}/">Feature Atlas</a>
   <div class="header-actions">
-    <a class="btn" href="{prefix}/admin/settings">Configuración</a>
-    <button id="new-project" type="button" class="btn">Nueva release</button>
+    <a class="btn" href="{prefix}/admin/settings">Settings</a>
+    <button id="new-project" type="button" class="btn">New release</button>
   </div>
 </header>
 <main>
   <section id="project-form" hidden>
-    <h2 id="project-form-title">Nueva release</h2>
+    <h2 id="project-form-title">New release</h2>
     <form id="release-form" action="{prefix}/api/releases" method="post" novalidate>
       <div class="field">
-        <label for="f-name">Nombre o versión de la release</label>
+        <label for="f-name">Release name or version</label>
         <input id="f-name" name="name" type="text" autocomplete="off">
         <p class="error" data-error-for="name" role="alert" hidden></p>
       </div>
       <div class="field">
-        <label for="f-branch-cut">Branch Cut (fecha límite)</label>
+        <label for="f-branch-cut">Branch Cut (deadline)</label>
         <input id="f-branch-cut" name="branch_cut" type="date">
         <p class="error" data-error-for="branch_cut" role="alert" hidden></p>
       </div>
       <div class="field">
-        <label for="f-feature-freeze">Feature Freeze (opcional)</label>
+        <label for="f-feature-freeze">Feature Freeze (optional)</label>
         <input id="f-feature-freeze" name="feature_freeze" type="date">
         <p class="error" data-error-for="feature_freeze" role="alert" hidden></p>
       </div>
       <div class="field">
-        <label for="f-code-freeze">Code Freeze (opcional)</label>
+        <label for="f-code-freeze">Code Freeze (optional)</label>
         <input id="f-code-freeze" name="code_freeze" type="date">
         <p class="error" data-error-for="code_freeze" role="alert" hidden></p>
       </div>
       <div class="field">
-        <label for="f-references">OCPSTRAT (clave o URL de Jira, una por línea)</label>
+        <label for="f-references">OCPSTRAT references (one Jira key or URL per line)</label>
         <textarea id="f-references" name="references" rows="4"
                   placeholder="OCPSTRAT-4135&#10;https://jira.svc.redhat.com/browse/OCPSTRAT-9"></textarea>
         <p class="error" data-error-for="references" role="alert" hidden></p>
       </div>
-      <button type="submit" class="btn primary">Crear release</button>
+      <button type="submit" class="btn primary">Create release</button>
     </form>
   </section>
   <section id="project-view" hidden>
+    <nav class="sections" aria-label="Release sections">
+      <div class="nav-caption"><span>Sections</span><span>Progress</span></div>
+      <div id="section-links"></div>
+      <select id="section-picker" aria-label="Go to initiative"></select>
+    </nav>
+    <div class="workspace">
     <header id="project-header" class="project-header">
       <h1 id="release-name"></h1>
       <dl class="milestones">
         <div><dt>Branch Cut</dt><dd id="m-branch-cut"></dd></div>
-        <div><dt>Próximo hito</dt><dd id="m-next"></dd></div>
-        <div><dt>Días</dt><dd id="m-days"></dd></div>
-        <div><dt>Procedencia</dt><dd id="m-source">manual</dd></div>
+        <div><dt>Countdown</dt><dd id="m-days"></dd></div>
+        <div><dt>Next milestone</dt><dd id="m-next"></dd></div>
       </dl>
-      <p id="milestone-list"></p>
+      <details class="calendar">
+        <summary>Calendar · <span id="m-source">manual</span></summary>
+        <div id="milestone-list"></div>
+      </details>
     </header>
     <section aria-labelledby="sync-title">
       <div class="map-heading">
-        <h2 id="sync-title">Mapa del trabajo</h2>
+        <h2 id="sync-title">Work map</h2>
         <div class="sync-actions">
-          <button id="manual-refresh" type="button" class="btn primary" hidden>Actualizar</button>
-          <button id="retry-sync" type="button" class="btn primary" hidden>Reintentar consulta</button>
+          <button id="manual-refresh" type="button" class="btn primary" hidden>Refresh</button>
+          <button id="retry-sync" type="button" class="btn primary" hidden>Retry</button>
         </div>
       </div>
       <div id="sync-panel">
@@ -730,9 +738,10 @@ PAGE = """<!doctype html>
           <ol id="activity-steps"></ol>
         </details>
       </div>
+      <div id="overview">
       <div class="overview">
       <section id="progress" aria-labelledby="progress-title" hidden>
-        <h3 id="progress-title">Avance (Jira)</h3>
+        <h3 id="progress-title">Jira progress</h3>
         <p id="progress-global" role="status"></p>
         <progress id="progress-bar" aria-labelledby="progress-global" hidden></progress>
         <ul id="progress-by-type" class="progress-list"></ul>
@@ -744,38 +753,45 @@ PAGE = """<!doctype html>
         <p id="progress-explanation"></p>
       </section>
       <section id="attention" aria-labelledby="attention-title" hidden>
-        <h3 id="attention-title">Trabajo que requiere atención</h3>
+        <h3 id="attention-title">Needs attention</h3>
         <div id="attention-filters"></div>
       </section>
       </div>
       <p id="scope-counts"></p>
+      </div>
+      <div id="branch-actions" hidden>
+        <a href="#map">← Back to map</a>
+        <button type="button" class="btn" id="expand-all">Expand all</button>
+        <button type="button" class="btn" id="collapse-all">Collapse all</button>
+      </div>
       <ul id="initiatives" class="initiatives"></ul>
     </section>
     <section id="expand-scope" aria-labelledby="expand-title">
-      <h2 id="expand-title">Ampliar el alcance</h2>
+      <h2 id="expand-title">Extend scope</h2>
       <form id="add-ref-form" novalidate>
         <div class="field">
-          <label for="f-ref">Referencia (clave o URL de Jira)</label>
+          <label for="f-ref">Reference (Jira key or URL)</label>
           <input id="f-ref" name="reference" type="text" autocomplete="off"
                  placeholder="OCPSTRAT-9, CNTRLPLANE-5197, OCPBUGS-123…">
           <p class="error" data-error-for="reference" role="alert" hidden></p>
         </div>
         <div class="field">
-          <label for="f-ref-kind">Tipo de incorporación</label>
+          <label for="f-ref-kind">Reference type</label>
           <select id="f-ref-kind" name="kind">
-            <option value="initiative">Otra iniciativa (OCPSTRAT)</option>
-            <option value="epic">Épica</option>
+            <option value="initiative">Another initiative (OCPSTRAT)</option>
+            <option value="epic">Epic</option>
             <option value="bug">Bug</option>
-            <option value="related" selected>Incorporar ticket relacionado al alcance</option>
+            <option value="related" selected>Include a related issue</option>
           </select>
         </div>
-        <button type="submit" class="btn primary">Añadir al proyecto</button>
+        <button type="submit" class="btn primary">Add to release</button>
       </form>
     </section>
+    </div>
   </section>
   <section id="empty-state">
-    <p>No hay ninguna release configurada todavía.</p>
-    <button id="empty-new" type="button" class="btn primary">Crear una release</button>
+    <p>Create a release from your OCPSTRAT list to explore its epics, tasks and pull requests.</p>
+    <button id="empty-new" type="button" class="btn primary">Create a release</button>
   </section>
 </main>
 <script>window.APP_PREFIX = {json_prefix};</script>
@@ -864,7 +880,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         self._send(code, body, "application/json; charset=utf-8")
 
     def _not_found(self):
-        self._json(404, {"error": "no encontrado"})
+        self._json(404, {"error": "not found"})
 
     def _page(self):
         html = PAGE.format(prefix=self.prefix, json_prefix=json.dumps(self.prefix))
@@ -880,7 +896,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         mime = "text/plain; charset=utf-8"
         credentials = self.settings.credentials() if self.settings is not None else None
         if credentials is None:
-            self._send(503, "Configuración deshabilitada. Pide al operador que habilite el acceso de administrador.".encode(), mime, headers)
+            self._send(503, "Settings are disabled. Ask the operator to enable administrator access.".encode(), mime, headers)
             return
         expected, csrf = credentials
         scheme, _, supplied = self.headers.get("Authorization", "").partition(" ")
@@ -895,7 +911,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             if (self.headers.get_content_type() != "application/x-www-form-urlencoded"
                     or not length.isascii() or not length.isdecimal()
                     or len(length) > 5 or not 0 < int(length) <= 16384):
-                self._send(400, "Formulario de configuración no válido.".encode(), mime, headers)
+                self._send(400, "Invalid settings form.".encode(), mime, headers)
                 return
             try:
                 form = self._read_form()
@@ -904,11 +920,11 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
                     return
                 self.settings.save(form.get("source", ""), form, (self.jira_client, self.gh_client))
             except UnicodeError:
-                status, error = 400, "Formulario de configuración no válido."
+                status, error = 400, "Invalid settings form."
             except ValueError as exc:
                 status, error = 400, str(exc)
             except OSError:
-                status, error = 500, "No se pudo guardar la configuración en el volumen de datos."
+                status, error = 500, "Could not save settings to the data volume."
             else:
                 location = ("Location", self.prefix + "/admin/settings?saved=1")
                 self._send(303, b"", mime, (*headers, location))
@@ -988,7 +1004,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
     def _retry(self):
         rel = self.storage.latest_release()
         if rel is None:
-            self._json(404, {"error": "no hay release"})
+            self._json(404, {"error": "no release configured"})
             return
         data = self.coordinator.request_refresh(rel["id"], force=True)
         if data is None:
@@ -1008,7 +1024,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             return
         rel = self.storage.latest_release()
         if rel is None:
-            self._json(404, {"error": "no hay release"})
+            self._json(404, {"error": "no release configured"})
             return
         # explicit membership decision, independent of the discovery
         self.storage.add_manual_ref(rel["id"], key, kind)

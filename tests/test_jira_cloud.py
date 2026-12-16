@@ -53,5 +53,5 @@ class JiraCloudTests(unittest.TestCase):
         ):
             with self.subTest(incomplete=incomplete):
                 with mock.patch.object(client, "_get", return_value=incomplete):
-                    with self.assertRaisesRegex(JiraError, "Cobertura incompleta"):
+                    with self.assertRaisesRegex(JiraError, "Incomplete"):
                         client.list_children("OCPSTRAT-4135")

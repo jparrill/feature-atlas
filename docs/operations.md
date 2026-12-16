@@ -1,143 +1,94 @@
-# Documentación operativa — Feature Atlas
+# Operating Feature Atlas
 
-## Ejecución
+## Server and persistent storage
 
-La aplicación es un servidor Python (biblioteca estándar) que escucha en
-`0.0.0.0:8080`.
+Run `python3 -m app.server` from the repository root. The server listens on
+`0.0.0.0:8080`. Restrict access to readers authorized to view the cached data.
+The settings login protects the administrative forms, not the work map.
 
-```bash
-python3 -m app.server
+`FA_DATA_DIR` defaults to `/var/lib/feature-atlas`. The directory must be
+writable. The server creates `feature-atlas.db` there for releases, milestones,
+references, graph snapshots, PR evidence and source state. The live activity
+feed is in memory. Keep the same volume across restarts and replacements.
+
+The Containerfile uses `docker.io/library/python:3.12-slim`. With that image
+already available locally, build and run without fetching dependencies:
+
+```sh
+podman build --network=none --pull=never -t localhost/feature-atlas .
+podman volume create feature-atlas-data
+podman run --name feature-atlas -p 127.0.0.1:8080:8080 \
+  -v feature-atlas-data:/var/lib/feature-atlas localhost/feature-atlas
 ```
 
-El puerto es fijo en 8080. Para ejecutar varios ejemplares usa contenedores
-con puertos huésped distintos.
+For an existing deployment, reuse its actual volume rather than creating a
+new one. Back up SQLite with its backup API or while the service is stopped.
+Protect backups of the entire directory as credentials.
 
-## Almacenamiento persistente
+## URL prefix and endpoints
 
-Los datos (release, hitos, referencias, resultados de la última consulta) se
-guardan en una base de datos SQLite bajo el directorio indicado por la
-variable de entorno `FA_DATA_DIR` (por defecto `/var/lib/feature-atlas`).
+Set `FACTORY_APP_PATH=/portal` to serve the application at `/portal/`. The
+server normalizes the leading and trailing slashes. The default is `/`.
+Forward the full path, including the prefix, through the reverse proxy.
+For example, `/portal/static/app.js` and `/portal/api/status` must both reach
+the server with their original paths.
 
-- El directorio se crea si no existe.
-- En el contenedor, **monta un volumen en `/var/lib/feature-atlas`** para que
-  los datos sobrevivan a reinicios y actualizaciones de la imagen:
-
-  ```bash
-  docker run -d -p 8080:8080 \
-    -v /host/data:/var/lib/feature-atlas \
-    feature-atlas
-  ```
-
-La base de datos es `feature-atlas.db` dentro de ese directorio.
-
-## Prefijo de aplicación
-
-Todas las rutas (página, recursos estáticos y API) se sirven bajo el prefijo
-de aplicación configurado con `FACTORY_APP_PATH`:
-
-```bash
-FACTORY_APP_PATH=/portal python3 -m app.server
-```
-
-Con el ejemplo anterior:
-
-- Página: `http://host:8080/portal/`
-- Estado: `http://host:8080/portal/api/status`
-- Estáticos: `http://host:8080/portal/static/app.js`
-
-Si `FACTORY_APP_PATH` está vacío o ausente, la aplicación se sirve en la raíz
-(`/`). El prefijo se normaliza: se garantiza la barra inicial y se elimina la
-barra final.
-
-`GET api/status` devuelve un estado operativo útil (versión, prefijo,
-número de releases, si Jira está configurado y hora de servidor) **sin
-exponer datos sensibles**.
+| Relative path | Purpose |
+|---|---|
+| `GET api/status` | Version, path, release count, source configuration flags and server time. |
+| `GET api/projects` | Open the current project; stale data can trigger a background refresh. |
+| `GET api/projects?cached=1` | Read the saved map without starting a refresh. |
+| `GET api/activity` | Read current or most recent Jira, GitHub and map steps without starting work. |
+| `POST api/releases` | Save a release and start discovery. |
+| `POST api/add-reference` | Extend the current release and refresh. |
+| `POST api/retry` | Request a manual refresh. |
 
 ## Integration settings
 
-Open **Configuración** (`/admin/settings` under the application prefix) to
-configure the Jira site and account, or GitHub and its allowed repositories.
-Both integrations use read-only tokens. The next refresh uses the saved
-settings without restarting the server. An empty token field retains the
-current token for the same destination and account. Use **Usar entorno** to
-remove that integration's saved override and use its environment settings.
-
-The administrator username is `admin`. Set `FA_ADMIN_PASSWORD`, or create
+Open **Settings** (`admin/settings` under the application prefix). The
+administrator username is `admin`. Set `FA_ADMIN_PASSWORD`, or create
 `admin-password` in the data volume with mode `0600`. Use a random password
-of at least 24 characters. Until it is provisioned the panel is disabled.
-Access the panel over HTTPS or through a private local tunnel. The panel
-does not grant access to data from Jira or GitHub: keep the application
-endpoint restricted to readers authorized to see the cached results.
+of at least 24 characters. Until provisioned, the panel is disabled. Access
+it over HTTPS or through a private local tunnel.
 
-The app never returns stored tokens to the browser. The server stores
-overrides in `integration-settings.json` with mode `0600`, in the same data
-volume as the database. Keep that volume mounted across container
-replacements and treat its backups as containing credentials. An anonymous
-volume created from the Containerfile alone does not carry data to a new
-container.
+Save Jira and GitHub separately. Both integrations use read-only tokens.
+The next refresh uses the settings without a server restart. An empty token
+field retains the current token for the same destination and account.
+**Use ... environment settings** removes that integration's saved override.
+The server stores overrides in `integration-settings.json` with mode `0600`
+and never returns stored tokens to the browser.
 
 Jira Cloud (`https://redhat.atlassian.net`) and the legacy Red Hat Jira site
-are selectable in the panel. Use a Jira credential supported by the selected
-site's Basic authentication. GitHub panel settings use `https://api.github.com`;
-the environment still supports an operator-supplied API endpoint. The app
-queries only the configured `owner/name` repositories and reports incomplete
-search coverage as unverified.
+are selectable. Use a credential supported by the selected site's Basic
+authentication. A Cloud identity check returning HTTP 401 means Jira rejected
+the account. An issue-level 404 alone cannot distinguish a missing ticket
+from insufficient permissions. GitHub settings use `https://api.github.com`;
+the environment also supports an operator-supplied endpoint.
 
-| Environment fallback | Purpose |
+| Variable | Purpose |
 |---|---|
 | `JIRA_BASE_URL` | Jira site URL |
-| `JIRA_USER` | Jira read-only account |
-| `JIRA_TOKEN` | Jira read-only token |
+| `JIRA_USER` | Jira account or email |
+| `JIRA_TOKEN` | Read-only Jira token |
 | `GITHUB_API_URL` | GitHub API URL |
-| `GITHUB_TOKEN` | GitHub read-only token |
+| `GITHUB_TOKEN` | Read-only GitHub token |
 | `GITHUB_REPOS` | Comma-separated list of allowed `owner/name` repositories |
+| `FA_BRANCH_CORRESPONDENCE` | Optional JSON mapping of repository to release to valid base branch, e.g. `{"owner/repo":{"4.19":"release-4.19"}}`. Only use verified mappings. |
 
-## Actualización y frescura
+## Refresh and recovery
 
-El servicio mantiene cada proyecto actualizado con un coordinador por
-proyecto que consulta Jira y GitHub de forma independiente y persiste el
-último estado válido de cada fuente (spec §4.12–4.14).
+`FA_REFRESH_CADENCE` sets the periodic interval in seconds (default `1500`).
+`FA_FRESH_WINDOW` controls the age at which opening a project or starting the
+service triggers a refresh (default `3600`). The scheduler and manual actions
+share a per-project coordinator. An addition arriving during discovery can
+queue another pass.
 
-| Variable | Descripción | Por defecto |
-|---|---|---|
-| `FA_REFRESH_CADENCE` | Cadencia (en segundos) de la actualización periódica en segundo plano. | `1500` (25 minutos) |
-| `FA_FRESH_WINDOW` | Ventana de frescura (en segundos): por debajo de este umbral un proyecto se considera vigente y no se reactualiza al abrirlo. | `3600` (1 hora) |
+Use the source timestamps and errors to diagnose partial results. A failed
+source keeps its previous successful timestamp. A partial Jira pass can add
+verified records while preserving earlier relationships. Confirmed removals
+require a complete pass. GitHub can use known issue keys during Jira outages.
+Check site, account, repository access and rate limits before retrying.
+An unconfigured GitHub integration is distinct from a successful empty search.
 
-- **Arranque:** se encolan los proyectos nunca sincronizados o cuya última
-  consulta satisfactoria exceda la ventana de frescura; los vigentes no se
-  tocan.
-- **Apertura:** un proyecto vigente se sirve de inmediato; un proyecto
-  antiguo muestra el último mapa válido y lanza una actualización en segundo
-  plano.
-- **Persistencia por fuente:** cada fuente (Jira, GitHub) guarda su última
-  consulta satisfactoria, su error actual y su cobertura. Si una fuente
-  falla, los datos de la otra se actualizan y los de la que falló se
-  conservan con su timestamp original y una advertencia. Sin datos previos,
-  se preserva la configuración y se ofrece reintento.
-- **Deduplicación:** las solicitudes simultáneas (manual o programada) no
-  ejecutan dos sincronizaciones a la vez para el mismo proyecto; una
-  incorporación tardía se recoge en la ejecución en curso o en la siguiente.
-- **Reconciliación segura:** una relación descubierta solo se retira cuando
-  una consulta completa y satisfactoria confirma su desaparición; una página
-  incompleta, un error de permisos o un límite de peticiones conserva las
-  evidencias afectadas e indica cobertura incompleta.
-
-## Build y tests offline
-
-Desde la raíz del repositorio:
-
-```bash
-make build   # prepara y valida la aplicación ejecutable (offline)
-make test    # ejecuta la suite de tests disponible (offline)
-```
-
-`make build` compila los módulos, ejecuta los tests unitarios y comprueba que
-los artefactos necesarios (Containerfile, estáticos) están presentes. Todo se
-ejecuta sin acceso a la red.
-
-## Containerfile
-
-El `Containerfile` usa una imagen Python disponible localmente
-(`docker.io/library/python:3.12-slim`), se construye **offline sin descargas**, expone el puerto 8080 y
-permite montar el almacenamiento persistente fuera de la imagen
-(`/var/lib/feature-atlas`).
+Run the [offline checks](../README.md#verify-offline) before replacing the
+service. Verify the prefixed status endpoint and the cached map after rollout.

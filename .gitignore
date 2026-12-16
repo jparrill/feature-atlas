@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+feature-atlas.db*
+integration-settings.json
+admin-password
+# Historical Factory records contain operator notes and machine-local paths.
+.tasks/TQ-000[1-9]-*.md

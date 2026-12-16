@@ -4,7 +4,7 @@ Covers the acceptance criteria for jira-progress using controlled in-memory
 issue data (no HTTP, no storage, no PR data): per-type completion rules,
 the provisional leaf-task global percentage, own-state separation for epics
 and initiatives, review flagging for unknown types/statuses, and the
-«Sin tareas computables» state.
+«No eligible tasks» state.
 """
 
 import unittest

@@ -39,13 +39,13 @@ from __future__ import annotations
 from typing import Mapping
 
 # Delivery states (spec §4.9).
-DELIVERED = "delivered"                # Entregada / Terminada
-PENDING_JIRA = "pending_jira"          # Pendiente de Jira
-PENDING_PR = "pending_pr"              # Entrega pendiente (PR)
-BRANCH_INCOMPATIBLE = "branch_incompatible"  # Rama incompatible
-BACKPORT_PENDING = "backport_pending"  # Entrega pendiente de backport
-WITHOUT_PR = "without_pr"              # Terminada sin PR
-UNVERIFIABLE = "unverifiable"          # No verificable
+DELIVERED = "delivered"                # Delivered / Complete
+PENDING_JIRA = "pending_jira"          # Waiting for Jira
+PENDING_PR = "pending_pr"              # Waiting for PR
+BRANCH_INCOMPATIBLE = "branch_incompatible"  # Incompatible branch
+BACKPORT_PENDING = "backport_pending"  # Waiting for backport
+WITHOUT_PR = "without_pr"              # Complete without PR
+UNVERIFIABLE = "unverifiable"          # Unverified
 
 # Jira completion states per work type (mirrors app.progress, but kept here
 # so delivery is self-contained and testable at its own seam).
@@ -140,7 +140,7 @@ def assess_delivery(issue: Mapping,
         # No coverage (never queried) or incomplete coverage: absence is not
         # evidence of a legitimate no-PR task.
         reasons.append({"kind": "unverifiable",
-                        "reason": "no se pudo verificar si requiere PR"})
+                        "reason": "could not verify whether a PR is required"})
         if not completed:
             return {"state": PENDING_JIRA, "jira_completed": False,
                     "workflow": workflow,
@@ -154,7 +154,7 @@ def assess_delivery(issue: Mapping,
         pr = prs.get(ident)
         if pr is None:
             # A required PR we cannot see: cannot verify delivery.
-            unverifiable_reason = f"PR obligatorio no visible: {ident}"
+            unverifiable_reason = f"Required PR not visible: {ident}"
             pending_prs.append(ident)
             continue
         base = pr.get("base_ref")
@@ -166,14 +166,14 @@ def assess_delivery(issue: Mapping,
                 # The repository has established correspondence and this
                 # branch is not the valid one: a concrete incompatibility.
                 reasons.append({"kind": "branch",
-                                "reason": (f"fusionado solo en rama "
-                                           f"incompatible: {base}")})
+                                "reason": (f"merged only into an incompatible branch"
+                                           f": {base}")})
             else:
                 # No correspondence evidence for this repository/release:
                 # a valid destination cannot be established at all.
                 unverifiable_reason = (
-                    f"correspondencia release-rama no establecida para "
-                    f"{pr['repo']} (rama {base})")
+                    f"no release branch mapping for "
+                    f"{pr['repo']} (branch {base})")
             continue
         # Not merged (open, draft, closed-without-merge).
         pending_prs.append(ident)
@@ -182,21 +182,21 @@ def assess_delivery(issue: Mapping,
                 # No valid destination for this repository/release is
                 # established: the destination question is unresolved.
                 unverifiable_reason = (
-                    f"destino válido no establecido para {pr['repo']} "
-                    f"(rama {base})")
+                    f"no verified target for {pr['repo']} "
+                    f"(branch {base})")
             elif isinstance(base, str) and base.startswith("release-"):
                 # Open/draft on a release-branch destination: a pending
                 # backport for the release (AC-27, §4.9).
                 reasons.append({"kind": "backport",
-                                "reason": (f"backport pendiente en "
-                                           f"{pr['repo']} (rama {base})")})
+                                "reason": (f"pending backport in "
+                                           f"{pr['repo']} (branch {base})")})
             else:
                 reasons.append({"kind": "pending",
-                                "reason": (f"PR no fusionado: {ident} "
-                                           f"(rama {base})")})
+                                "reason": (f"Unmerged PR: {ident} "
+                                           f"(branch {base})")})
         else:  # closed without merging
             reasons.append({"kind": "closed_unmerged",
-                            "reason": f"PR cerrado sin fusionar: {ident}"})
+                            "reason": f"PR closed without merging: {ident}"})
     if not completed:
         return {"state": PENDING_JIRA, "jira_completed": False,
                 "workflow": workflow,

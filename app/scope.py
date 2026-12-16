@@ -331,7 +331,7 @@ def build_map(discovery: Mapping, scope: Mapping, project_release: str) -> dict:
                     "key": e["from"],
                     "direction": "incoming",
                     "status": (issues.get(e["from"]) or {}).get("status"),
-                    "reason": "dependencia externa abierta",
+                    "reason": "open external dependency",
                     "url": (issues.get(e["from"]) or {}).get("url"),
                 })
             else:
@@ -340,7 +340,7 @@ def build_map(discovery: Mapping, scope: Mapping, project_release: str) -> dict:
                     "key": e["to"],
                     "direction": "incoming",
                     "status": (issues.get(e["to"]) or {}).get("status"),
-                    "reason": "dependencia externa abierta",
+                    "reason": "open external dependency",
                     "url": (issues.get(e["to"]) or {}).get("url"),
                 })
         elif e["kind"] in ("doc", "relates", "split", "other"):

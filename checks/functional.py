@@ -154,7 +154,7 @@ def run_scope() -> int:
                             "type": "Task", "parent": "CNTRLPLANE-5197"},
         "OSDOCS-24798": {"summary": "Docs", "status": "New", "type": "Epic"},
         "EXT-1": {"summary": "ext", "status": "In Progress", "type": "Story"},
-        "OCPSTRAT-9": {"summary": "Iniciativa de ejemplo", "status": "To Do",
+        "OCPSTRAT-9": {"summary": "Example initiative", "status": "To Do",
                        "type": "Feature"},
     }
 
@@ -454,7 +454,7 @@ def run_refresh() -> int:
                             "type": "Task", "parent": "CNTRLPLANE-5197",
                             "dev_links": [{"repo": "openshift/hypershift",
                                            "number": 10612}]},
-        "OCPSTRAT-9": {"summary": "Iniciativa de ejemplo", "status": "To Do",
+        "OCPSTRAT-9": {"summary": "Example initiative", "status": "To Do",
                        "type": "Feature"},
     }
 
@@ -572,7 +572,7 @@ def run_mvp() -> int:
                             "dev_links": [{"repo": "openshift/hypershift",
                                            "number": 10612}]},
         "OSDOCS-24798": {"summary": "Docs", "status": "New", "type": "Epic"},
-        "OCPSTRAT-9": {"summary": "Iniciativa de ejemplo", "status": "To Do",
+        "OCPSTRAT-9": {"summary": "Example initiative", "status": "To Do",
                        "type": "Feature"},
     }
 
@@ -638,7 +638,7 @@ def run_mvp() -> int:
         # 5. attention filters
         att = body2["attention"]
         # missing targets: only confirmed absences (none in this scenario).
-        assert all(r["reason"] == "objetivo ausente"
+        assert all(r["reason"] == "missing target"
                    for r in att["missing_targets"])
         assert all("CNTRLPLANE-5197" != r["key"]
                    for r in att["missing_targets"])

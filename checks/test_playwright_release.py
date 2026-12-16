@@ -11,6 +11,41 @@ from checks._harness import AppHarness
 
 
 class ReleaseFormTest(unittest.TestCase):
+    def test_release_sections_open_the_full_tree_and_support_deep_links(self):
+        app = AppHarness()
+        self.addCleanup(app.stop)
+        app.jira.issues.update({
+            "CNTRLPLANE-11": {"parent": "OCPSTRAT-4135", "type": "Epic", "summary": "First epic", "status": "New"},
+            "CNTRLPLANE-12": {"parent": "CNTRLPLANE-11", "type": "Story", "summary": "Leaf", "status": "Closed"},
+        })
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(viewport={"width": 1360, "height": 850})
+            page.request.post(app.base + "/api/releases", form={
+                "name": "OCP 4.19", "branch_cut": "2026-12-31",
+                "references": "OCPSTRAT-4135\nOCPSTRAT-9"})
+            page.goto(app.url)
+            entry = page.locator('#section-links [href="#OCPSTRAT-4135"]')
+            expect(entry).to_contain_text("100%")
+            entry.click()
+            leaf = page.locator('#initiatives [data-key="CNTRLPLANE-12"]')
+            expect(leaf).to_be_visible()
+            expect(page.locator("#initiatives > li:visible")).to_have_count(1)
+            expect(page.locator(".branch-progress:visible")).to_contain_text("1/1")
+            page.locator("#collapse-all").click()
+            expect(leaf).to_be_hidden()
+            page.locator("#expand-all").click()
+            expect(leaf).to_be_visible()
+            page.set_viewport_size({"width": 320, "height": 750})
+            page.reload()
+            expect(leaf).to_be_visible()
+            expect(page.locator("#section-picker")).to_have_value("OCPSTRAT-4135")
+            self.assertFalse(page.evaluate("document.documentElement.scrollWidth > innerWidth"))
+            page.select_option("#section-picker", "map")
+            expect(page.locator("#overview")).to_be_visible()
+            expect(page.locator("#initiatives > li:visible")).to_have_count(2)
+            browser.close()
+
     def test_slow_refresh_keeps_the_map_readable_and_the_branch_open(self):
         app = AppHarness()
         self.addCleanup(app.stop)
@@ -38,8 +73,8 @@ class ReleaseFormTest(unittest.TestCase):
                 try:
                     button.click()
                     expect(button).to_be_disabled()
-                    expect(page.locator("#activity-steps")).to_contain_text("Consultando Jira")
-                    expect(page.locator("#activity-steps")).to_contain_text("Pendiente")
+                    expect(page.locator("#activity-steps")).to_contain_text("Reading Jira")
+                    expect(page.locator("#activity-steps")).to_contain_text("Pending")
                     expect(child).to_contain_text("New")
                     self.assertFalse(page.evaluate("document.documentElement.scrollWidth > innerWidth"))
                 finally:
@@ -48,7 +83,7 @@ class ReleaseFormTest(unittest.TestCase):
                 expect(child).to_be_visible()
                 expect(button).to_be_enabled()
                 page.locator("#activity summary").click()
-                expect(page.locator("#activity-steps")).to_contain_text("Listo")
+                expect(page.locator("#activity-steps")).to_contain_text("Done")
             browser.close()
 
     def test_paste_eleven_jira_urls(self):

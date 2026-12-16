@@ -1,13 +1,12 @@
 """Read-only Jira REST client (server-side only).
 
-Credentials come from the environment (JIRA_BASE_URL, JIRA_USER,
-JIRA_TOKEN). They are never returned to the browser or logged: the client
-strips any Authorization header from logged data and only exposes sanitized
-issue summaries.
+Credentials come from application settings or the server environment and
+are never logged or returned to the browser.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import urllib.error
@@ -31,26 +30,24 @@ class JiraClient:
         self.token = token if token is not None else os.environ.get("JIRA_TOKEN")
         self.timeout = timeout
 
-    def fetch_issue(self, key: str) -> dict:
-        """Fetch a single issue; returns sanitized {key,title,status,url}.
-
-        Raises JiraError with a user-safe message on any failure.
-        """
+    def _get(self, path: str, operation: str) -> dict:
         if not self.base_url:
             raise JiraError("Jira no está configurado (JIRA_BASE_URL ausente)")
-        url = f"{self.base_url}/rest/api/2/issue/{urllib.parse.quote(key)}"
-        req = urllib.request.Request(url)
+        req = urllib.request.Request(self.base_url + path, headers={"Accept": "application/json"})
         if self.user and self.token:
-            import base64
             raw = f"{self.user}:{self.token}".encode()
-            req.add_header("Authorization", "Basic " + base64.b64encode(raw).decode())
+            req.add_unredirected_header("Authorization", "Basic " + base64.b64encode(raw).decode())
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise JiraError(f"Jira respondió {exc.code} para {key}") from exc
+            raise JiraError(f"Jira respondió {exc.code} {operation}") from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise JiraError(f"No se pudo conectar con Jira: {type(exc).__name__}") from exc
+
+    def fetch_issue(self, key: str) -> dict:
+        """Fetch a single issue; returns sanitized {key,title,status,url}."""
+        data = self._get(f"/rest/api/2/issue/{urllib.parse.quote(key, safe='')}", f"para {key}")
         fields = data.get("fields", {})
         status = (fields.get("status") or {}).get("name") or "Desconocido"
         return {
@@ -73,21 +70,7 @@ class JiraClient:
 
         Raises JiraError with a user-safe message on any failure.
         """
-        if not self.base_url:
-            raise JiraError("Jira no está configurado (JIRA_BASE_URL ausente)")
-        url = f"{self.base_url}/rest/api/2/issue/{urllib.parse.quote(key)}"
-        req = urllib.request.Request(url)
-        if self.user and self.token:
-            import base64
-            raw = f"{self.user}:{self.token}".encode()
-            req.add_header("Authorization", "Basic " + base64.b64encode(raw).decode())
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            raise JiraError(f"Jira respondió {exc.code} para {key}") from exc
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise JiraError(f"No se pudo conectar con Jira: {type(exc).__name__}") from exc
+        data = self._get(f"/rest/api/2/issue/{urllib.parse.quote(key, safe='')}", f"para {key}")
         fields = data.get("fields", {})
         status = (fields.get("status") or {}).get("name") or "Desconocido"
         issue_type = (fields.get("issuetype") or {}).get("name")
@@ -141,23 +124,31 @@ class JiraClient:
 
         Reject truncated searches rather than inferring removal.
         """
-        if not self.base_url:
-            raise JiraError("Jira no está configurado (JIRA_BASE_URL ausente)")
-        url = (f"{self.base_url}/rest/api/2/search?jql="
-               + urllib.parse.quote(f'parent = "{key}"')
-               + "&fields=key&maxResults=200")
-        req = urllib.request.Request(url)
-        if self.user and self.token:
-            import base64
-            raw = f"{self.user}:{self.token}".encode()
-            req.add_header("Authorization", "Basic " + base64.b64encode(raw).decode())
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            raise JiraError(f"Jira respondió {exc.code} al buscar hijos de {key}") from exc
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise JiraError(f"No se pudo conectar con Jira: {type(exc).__name__}") from exc
+        query = {"jql": "parent = " + json.dumps(key), "fields": "key", "maxResults": 200}
+        host = urllib.parse.urlsplit(self.base_url).hostname or ""
+        if host.endswith(".atlassian.net"):
+            query.update(fields="summary", maxResults=100)
+            keys: dict[str, None] = {}
+            tokens: set[str] = set()
+            for _ in range(10):
+                data = self._get("/rest/api/3/search/jql?" + urllib.parse.urlencode(query), f"al buscar hijos de {key}")
+                issues = data.get("issues")
+                if not isinstance(issues, list) or any(not isinstance(issue, dict) or not issue.get("key") for issue in issues):
+                    break
+                previous = len(keys)
+                keys.update((issue["key"], None) for issue in issues)
+                if len(keys) != previous + len(issues) or len(keys) > 200:
+                    break
+                token = data.get("nextPageToken")
+                if data.get("isLast") is True and not token:
+                    return list(keys)
+                if not isinstance(token, str) or not token or token in tokens:
+                    break
+                tokens.add(token)
+                query["nextPageToken"] = token
+            raise JiraError("Cobertura incompleta de hijos")
+        encoded = urllib.parse.urlencode(query, quote_via=urllib.parse.quote)
+        data = self._get("/rest/api/2/search?" + encoded, f"al buscar hijos de {key}")
         keys = [i["key"] for i in data["issues"] if i.get("key")]
         if data.get("startAt", 0) or data.get("total") != len(set(keys)) or len(keys) != len(data["issues"]):
             raise JiraError("Cobertura incompleta de hijos")

@@ -15,6 +15,7 @@ if __name__ == "__main__":
     listener = socket.create_server(("0.0.0.0", 8080))
 
 import datetime
+import hmac
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from app import attention, delivery, github, jira, pr as prmod, progress, release, scope
+from app.settings import IntegrationSettings
 from app.storage import Storage
 
 log = logging.getLogger("feature-atlas")
@@ -403,7 +405,7 @@ def _configured_sources() -> list[str]:
     only when an API URL is set). An unconfigured source is not relevant and
     must not block a satisfactory global state."""
     sources = [JIRA_SOURCE]
-    gh = getattr(FeatureAtlasHandler, "gh_client", None)
+    _, gh = FeatureAtlasHandler.integration_clients()
     if gh is not None and gh.api_url:
         sources.append(GITHUB_SOURCE)
     return sources
@@ -468,8 +470,9 @@ class RefreshCoordinator:
     run) and returns ``None`` without starting a second run.
     """
 
-    def __init__(self, storage: Storage):
+    def __init__(self, storage: Storage, clients=None):
         self.storage = storage
+        self.clients = clients
         self._locks: dict[int, threading.Lock] = {}
         self._lock_guard = threading.Lock()
         self._pending: dict[int, bool] = {}
@@ -482,7 +485,7 @@ class RefreshCoordinator:
                 self._locks[release_id] = lock
             return lock
 
-    def request_refresh(self, release_id: int, jira_client, gh_client=None,
+    def request_refresh(self, release_id: int, jira_client=None, gh_client=None,
                         force: bool = False):
         """Return the fresh project payload, or None when a run is in flight.
 
@@ -496,12 +499,17 @@ class RefreshCoordinator:
                 self._pending[release_id] = True
             return None
         try:
+            use_settings = self.clients is not None and jira_client is None and gh_client is None
+            if use_settings:
+                jira_client, gh_client = self.clients()
             data = run_refresh(self.storage, jira_client, release_id, gh_client)
             # A trigger that arrived while this run was in flight (e.g. a
             # reference added or a manual refresh requested) is honoured with
             # exactly one follow-up pass, so the addition is processed in
             # this execution without waiting the next cadence.
             if self._take_pending(release_id):
+                if use_settings:
+                    jira_client, gh_client = self.clients()
                 data = run_refresh(self.storage, jira_client, release_id,
                                    gh_client)
             return data
@@ -575,7 +583,10 @@ PAGE = """<!doctype html>
 <body>
 <header class="app-header">
   <a class="brand" href="{prefix}/">Feature Atlas</a>
-  <button id="new-project" type="button" class="btn">Nueva release</button>
+  <div class="header-actions">
+    <a class="btn" href="{prefix}/admin/settings">Configuración</a>
+    <button id="new-project" type="button" class="btn">Nueva release</button>
+  </div>
 </header>
 <main>
   <section id="project-form" hidden>
@@ -685,8 +696,15 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
     storage: Storage | None = None
     jira_client: jira.JiraClient | None = None
     gh_client: github.GithubClient | None = None
+    settings: IntegrationSettings | None = None
     coordinator: RefreshCoordinator | None = None
     sync_lock = threading.Lock()  # legacy, kept for compatibility
+
+    @classmethod
+    def integration_clients(cls):
+        if cls.settings is None:
+            return cls.jira_client, cls.gh_client
+        return cls.settings.clients(cls.jira_client, cls.gh_client)
 
     # --- routing -------------------------------------------------------
     def do_GET(self):
@@ -699,6 +717,8 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             self._status()
         elif path == "/api/projects":
             self._projects()
+        elif path == "/admin/settings":
+            self._settings_page()
         elif full.startswith(self.prefix + "/static/"):
             self._static()
         elif path == "/":
@@ -708,6 +728,9 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self._rel_path()
+        if path == "/admin/settings":
+            self._settings_page(save=True)
+            return
         if path == "/api/releases":
             self._create_release()
             return
@@ -729,10 +752,12 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             path = path[len(self.prefix):] or "/"
         return path
 
-    def _send(self, code: int, body: bytes, content_type: str):
+    def _send(self, code: int, body: bytes, content_type: str, headers=()):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -746,6 +771,53 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
     def _page(self):
         html = PAGE.format(prefix=self.prefix, json_prefix=json.dumps(self.prefix))
         self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _settings_page(self, save=False):
+        headers = (
+            ("Cache-Control", "no-store"),
+            ("Referrer-Policy", "no-referrer"),
+            ("Content-Security-Policy",
+             "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
+        )
+        mime = "text/plain; charset=utf-8"
+        credentials = self.settings.credentials() if self.settings is not None else None
+        if credentials is None:
+            self._send(503, "Configuración deshabilitada. Pide al operador que habilite el acceso de administrador.".encode(), mime, headers)
+            return
+        expected, csrf = credentials
+        scheme, _, supplied = self.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "basic" or not hmac.compare_digest(supplied.encode(), expected):
+            challenge = ("WWW-Authenticate", 'Basic realm="Feature Atlas admin", charset="UTF-8"')
+            self._send(401, b"Authorization required", mime, (*headers, challenge))
+            return
+        error = ""
+        status = 200
+        if save:
+            length = self.headers.get("Content-Length", "")
+            if (self.headers.get_content_type() != "application/x-www-form-urlencoded"
+                    or not length.isascii() or not length.isdecimal()
+                    or len(length) > 5 or not 0 < int(length) <= 16384):
+                self._send(400, "Formulario de configuración no válido.".encode(), mime, headers)
+                return
+            try:
+                form = self._read_form()
+                if not hmac.compare_digest(form.get("csrf", "").encode(), csrf.encode()):
+                    self._send(403, b"Invalid settings confirmation", mime, headers)
+                    return
+                self.settings.save(form.get("source", ""), form, (self.jira_client, self.gh_client))
+            except UnicodeError:
+                status, error = 400, "Formulario de configuración no válido."
+            except ValueError as exc:
+                status, error = 400, str(exc)
+            except OSError:
+                status, error = 500, "No se pudo guardar la configuración en el volumen de datos."
+            else:
+                location = ("Location", self.prefix + "/admin/settings?saved=1")
+                self._send(303, b"", mime, (*headers, location))
+                return
+        saved = urllib.parse.urlsplit(self.path).query == "saved=1"
+        body = self.settings.render(self.prefix, csrf, self.integration_clients(), saved=saved, error=error)
+        self._send(status, body, "text/html; charset=utf-8", headers)
 
     def _static(self):
         path = urllib.parse.urlsplit(self.path).path
@@ -763,12 +835,14 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
     # --- API -----------------------------------------------------------
     def _status(self):
         rel = self.storage.latest_release()
+        jira_client, gh_client = self.integration_clients()
         self._json(200, {
             "status": "ok",
             "version": "0.1.0",
             "app_path": self.prefix,
             "releases": 1 if rel else 0,
-            "jira_configured": bool(self.jira_client and self.jira_client.base_url),
+            "jira_configured": bool(jira_client and jira_client.base_url),
+            "github_configured": bool(gh_client and gh_client.api_url),
             "time": datetime.datetime.now(datetime.UTC).isoformat(),
         })
 
@@ -786,7 +860,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         if (not urllib.parse.urlsplit(self.path).query and self.coordinator
                 and _needs_refresh(self.storage, rel["id"])):
             threading.Thread(target=self.coordinator.request_refresh,
-                             args=(rel["id"], self.jira_client, self.gh_client),
+                              args=(rel["id"],),
                              daemon=True).start()
         self._json(200, data)
 
@@ -808,8 +882,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             return
         # persist BEFORE discovery: survives restarts even if Jira is down
         release_id = self.storage.create_release(out["value"])
-        data = self.coordinator.request_refresh(release_id, self.jira_client,
-                                                self.gh_client, force=True)
+        data = self.coordinator.request_refresh(release_id, force=True)
         if data is None:
             data = _serve_project(self.storage, release_id)
         self._json(201, data)
@@ -819,8 +892,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         if rel is None:
             self._json(404, {"error": "no hay release"})
             return
-        data = self.coordinator.request_refresh(rel["id"], self.jira_client,
-                                                self.gh_client, force=True)
+        data = self.coordinator.request_refresh(rel["id"], force=True)
         if data is None:
             # A run is already in flight; serve the last valid state.
             data = _serve_project(self.storage, rel["id"])
@@ -842,8 +914,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             return
         # explicit membership decision, independent of the discovery
         self.storage.add_manual_ref(rel["id"], key, kind)
-        data = self.coordinator.request_refresh(rel["id"], self.jira_client,
-                                                self.gh_client)
+        data = self.coordinator.request_refresh(rel["id"])
         if data is None:
             # A run is in flight: the addition is recorded (manual ref
             # persisted) and will be picked up by the follow-up pass of the
@@ -855,6 +926,9 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         # No request data that could carry credentials goes to logs.
+        if getattr(self, "path", "").partition("?")[0] == self.prefix + "/admin/settings":
+            log.info("%s - integration settings request", self.address_string())
+            return
         log.info("%s - %s", self.address_string(), fmt % args)
 
 
@@ -867,12 +941,10 @@ class _Scheduler:
     the loop and joins it.
     """
 
-    def __init__(self, coordinator: RefreshCoordinator, jira_client, gh_client,
+    def __init__(self, coordinator: RefreshCoordinator,
                  interval: float | None = None,
                  start_delay: float = 0.2):
         self.coordinator = coordinator
-        self.jira_client = jira_client
-        self.gh_client = gh_client
         self.interval = interval if interval is not None else cadence_seconds()
         self.start_delay = start_delay
         self._stop = threading.Event()
@@ -897,8 +969,7 @@ class _Scheduler:
                 break
             # due_releases already consumed any pending flag; coalescing is
             # still enforced by the coordinator's per-release lock.
-            self.coordinator.request_refresh(rel["id"], self.jira_client,
-                                             self.gh_client)
+            self.coordinator.request_refresh(rel["id"])
 
     def stop(self):
         self._stop.set()
@@ -918,7 +989,8 @@ def make_server(host: str = "0.0.0.0", port: int = 8080,
     FeatureAtlasHandler.storage = storage
     FeatureAtlasHandler.jira_client = jira_client
     FeatureAtlasHandler.gh_client = gh_client
-    coordinator = RefreshCoordinator(storage)
+    FeatureAtlasHandler.settings = IntegrationSettings(data_dir)
+    coordinator = RefreshCoordinator(storage, FeatureAtlasHandler.integration_clients)
     FeatureAtlasHandler.coordinator = coordinator
     if listener is None:
         server = ThreadingHTTPServer((host, port), FeatureAtlasHandler)
@@ -932,7 +1004,7 @@ def make_server(host: str = "0.0.0.0", port: int = 8080,
     server.storage = storage  # exposed for tests/gates
     server.coordinator = coordinator
     if start_scheduler:
-        server.scheduler = _Scheduler(coordinator, jira_client, gh_client)
+        server.scheduler = _Scheduler(coordinator)
         server.scheduler.start()
         _orig_shutdown = server.shutdown
 

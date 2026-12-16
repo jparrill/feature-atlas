@@ -1,6 +1,6 @@
 """Read-only GitHub REST client (server-side only).
 
-Credentials come from the environment (GITHUB_API_URL, GITHUB_TOKEN). They
+Credentials come from application settings or the server environment. They
 are never returned to the browser or logged: only sanitized PR summaries are
 exposed. All queries are GET-only; the client never mutates GitHub state.
 
@@ -96,7 +96,7 @@ class GithubClient:
         req = urllib.request.Request(url)
         req.add_header("Accept", "application/vnd.github+json")
         if self.token:
-            req.add_header("Authorization", "Bearer " + self.token)
+            req.add_unredirected_header("Authorization", "Bearer " + self.token)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))

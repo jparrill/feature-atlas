@@ -53,32 +53,44 @@ barra final.
 número de releases, si Jira está configurado y hora de servidor) **sin
 exponer datos sensibles**.
 
-## Configuración segura de fuentes
+## Integration settings
 
-Las consultas a Jira y GitHub se realizan **desde el servidor** con
-credenciales de solo lectura configuradas externamente, nunca desde el
-navegador:
+Open **Configuración** (`/admin/settings` under the application prefix) to
+configure the Jira site and account, or GitHub and its allowed repositories.
+Both integrations use read-only tokens. The next refresh uses the saved
+settings without restarting the server. An empty token field retains the
+current token for the same destination and account. Use **Usar entorno** to
+remove that integration's saved override and use its environment settings.
 
-| Variable | Descripción |
+The administrator username is `admin`. Set `FA_ADMIN_PASSWORD`, or create
+`admin-password` in the data volume with mode `0600`. Use a random password
+of at least 24 characters. Until it is provisioned the panel is disabled.
+Access the panel over HTTPS or through a private local tunnel. The panel
+does not grant access to data from Jira or GitHub: keep the application
+endpoint restricted to readers authorized to see the cached results.
+
+The app never returns stored tokens to the browser. The server stores
+overrides in `integration-settings.json` with mode `0600`, in the same data
+volume as the database. Keep that volume mounted across container
+replacements and treat its backups as containing credentials. An anonymous
+volume created from the Containerfile alone does not carry data to a new
+container.
+
+Jira Cloud (`https://redhat.atlassian.net`) and the legacy Red Hat Jira site
+are selectable in the panel. Use a Jira credential supported by the selected
+site's Basic authentication. GitHub panel settings use `https://api.github.com`;
+the environment still supports an operator-supplied API endpoint. The app
+queries only the configured `owner/name` repositories and reports incomplete
+search coverage as unverified.
+
+| Environment fallback | Purpose |
 |---|---|
-| `JIRA_BASE_URL` | URL base de Jira, p. ej. `https://jira.svc.redhat.com` |
-| `JIRA_USER` | Usuario de solo lectura de Jira |
-| `JIRA_TOKEN` | Token de solo lectura de Jira |
-| `GITHUB_API_URL` | URL base de la API de GitHub, p. ej. `https://api.github.com` |
-| `GITHUB_TOKEN` | Token de solo lectura de GitHub |
-| `GITHUB_REPOS` | Lista (separada por comas) de repositorios `owner/name` autorizados para la búsqueda |
-
-- Los secretos **no se envían al navegador** ni se incluyen en los registros
-  de ejecución: los clientes eliminan las cabeceras de autenticación de todo
-  lo que loguean y las respuestas a la API solo contienen resúmenes
-  sanitizados.
-- Usa siempre credenciales de **solo lectura**; el portal no escribe en Jira
-  ni en GitHub.
-- Define estas variables en el entorno del proceso o en un gestor de
-  secretos; no las escribas en archivos versionados.
-- La búsqueda de GitHub se **limita a los repositorios autorizados** en
-  `GITHUB_REPOS`. Si la cobertura de la búsqueda es parcial o sin permisos, el
-  estado resultante es «no verificable», nunca «ausencia confirmada».
+| `JIRA_BASE_URL` | Jira site URL |
+| `JIRA_USER` | Jira read-only account |
+| `JIRA_TOKEN` | Jira read-only token |
+| `GITHUB_API_URL` | GitHub API URL |
+| `GITHUB_TOKEN` | GitHub read-only token |
+| `GITHUB_REPOS` | Comma-separated list of allowed `owner/name` repositories |
 
 ## Actualización y frescura
 

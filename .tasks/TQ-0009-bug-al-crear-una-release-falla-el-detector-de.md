@@ -1,13 +1,14 @@
 ---
 id: TQ-0009
 title: 'Bug: Al crear una release, falla el detector de links en el text box'
-status: todo
+status: blocked
 priority: normal
 assignee: coder
 labels:
   - factory-1414b04022e183c3230fe0ede51bb510-0-follow-up-101
+  - needs-user
 created: 2026-12-16T10:15:22+01:00
-updated: 2026-12-16T10:15:22+01:00
+updated: 2026-12-16T10:16:50+01:00
 ---
 
 ## Feature purpose
@@ -46,3 +47,12 @@ Esos son links validos, ademas de que deberian pasar la validacion del formulari
 - e2e: `["python3","-m","checks.browser","mvp"]`
 - functional: `["python3","-m","checks.functional","mvp"]`
 - design: `["python3","-m","checks.design","mvp"]`
+
+---
+
+## Notes
+
+- 2026-12-16T10:15:23+01:00 — blocked attempt 0: needs-user
+  The card differs from the approved plan. Restore its approved content or revise the design before resuming.
+- 2026-12-16T10:16:49+01:00 — todo attempt 0: needs-user
+  No difiere del plan inicial. El plan inicial era que tu podias pasarle identificadores de Jira o URLs completas, cuando le paso esas URLs falla y son URLs licitas

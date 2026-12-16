@@ -51,8 +51,8 @@ class AppHarness:
         return self.base + "/"
 
     def stop(self):
-        self.httpd.storage.close()
         self.httpd.shutdown()
+        self.httpd.storage.close()
         for key, val in self.saved.items():
             if val is None:
                 os.environ.pop(key, None)

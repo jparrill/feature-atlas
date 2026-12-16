@@ -96,14 +96,13 @@ class JiraClient:
         for ln in fields.get("issuelinks") or []:
             # When the link is outgoing, the other issue is outwardIssue;
             # when incoming, it is inwardIssue.
-            other = (ln.get("outwardIssue") if ln.get("outgoing")
-                     else ln.get("inwardIssue"))
-            if not other:
-                continue
+            other = ln.get("outwardIssue") or ln.get("inwardIssue")
+            if not other or not other.get("key"):
+                raise JiraError("Enlace Jira incompleto")
             links.append({
                 "key": other.get("key"),
                 "name": (ln.get("type") or {}).get("name"),
-                "outgoing": bool(ln.get("outgoing", True)),
+                "outgoing": bool(ln.get("outwardIssue")),
             })
         # Target release field (customfield_10855 "Target Version", array).
         # Absent from the response => unverifiable, not an empty list.
@@ -131,6 +130,8 @@ class JiraClient:
             "url": data.get("self") or f"{self.base_url}/browse/{key}",
             "parent": parent,
             "links": links,
+            "links_read": isinstance(fields.get("issuelinks"), list),
+            "dev_read": isinstance(dev, list) and len(dev_links) == len(dev),
             "target_versions": target_versions,
             "dev_links": dev_links,
         }
@@ -138,10 +139,7 @@ class JiraClient:
     def list_children(self, key: str) -> list[str]:
         """Return the keys of the formal hierarchy children of ``key``.
 
-        Uses the Jira search API (``parent = KEY``). A failed or incomplete
-        query returns an empty list but raises JiraError is NOT used: the
-        caller treats an empty result as "no children found in this query";
-        coverage limits are the caller's concern (see scope discovery).
+        Reject truncated searches rather than inferring removal.
         """
         if not self.base_url:
             raise JiraError("Jira no está configurado (JIRA_BASE_URL ausente)")
@@ -160,7 +158,10 @@ class JiraClient:
             raise JiraError(f"Jira respondió {exc.code} al buscar hijos de {key}") from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise JiraError(f"No se pudo conectar con Jira: {type(exc).__name__}") from exc
-        return [i.get("key") for i in data.get("issues", []) if i.get("key")]
+        keys = [i["key"] for i in data["issues"] if i.get("key")]
+        if data.get("startAt", 0) or data.get("total") != len(set(keys)) or len(keys) != len(data["issues"]):
+            raise JiraError("Cobertura incompleta de hijos")
+        return keys
 
     def fetch_references(self, keys: list[str]) -> list[dict]:
         """Fetch all references; per-key failures are recorded, not fatal."""

@@ -134,6 +134,7 @@ def run_release() -> int:
         from app import server as _srv
         new_storage = Storage(os.path.join(harness2.tmp.name, "feature-atlas.db"))
         harness2.httpd.storage = new_storage
+        harness2.httpd.coordinator.storage = new_storage
         _srv.FeatureAtlasHandler.storage = new_storage
         wait_for(harness2.url)
         driver.get(harness2.url)
@@ -239,10 +240,8 @@ def run_scope() -> int:
             driver.find_element(By.ID, "f-ref-kind"))
         driver.find_element(By.CSS_SELECTOR, "#add-ref-form button[type=submit]").click()
         WebDriverWait(driver, 8).until(
-            lambda d: "OCPSTRAT-9" in
-            " ".join(n.get_attribute("data-key") or ""
-                     for n in d.find_elements(By.CSS_SELECTOR,
-                                              "#initiatives li.node")))
+            lambda d: d.find_elements(By.CSS_SELECTOR,
+                '#initiatives li.node[data-key="OCPSTRAT-9"]'))
 
         print("browser OK")
         return 0
@@ -489,6 +488,13 @@ def run_refresh() -> int:
         item = driver.find_element(By.CSS_SELECTOR, "#initiatives li")
         assert "Release Pending" in item.text, item.text
 
+        # A separate refresh must reach this open view without another click.
+        harness.jira.issues["OCPSTRAT-4135"]["status"] = "Closed"
+        with urllib.request.urlopen(harness.base + "/api/retry", data=b"") as response:
+            response.read()
+        wait.until(EC.text_to_be_present_in_element(
+            (By.CSS_SELECTOR, "#initiatives li"), "Closed"))
+
         print("browser OK")
         return 0
     finally:
@@ -601,10 +607,8 @@ def run_mvp() -> int:
         driver.find_element(By.CSS_SELECTOR,
                             "#add-ref-form button[type=submit]").click()
         WebDriverWait(driver, 8).until(
-            lambda d: "OCPSTRAT-9" in
-            " ".join(n.get_attribute("data-key") or ""
-                     for n in d.find_elements(By.CSS_SELECTOR,
-                                              "#initiatives li.node")))
+            lambda d: d.find_elements(By.CSS_SELECTOR,
+                '#initiatives li.node[data-key="OCPSTRAT-9"]'))
 
         # 4. progress + delivery visible
         wait_visible(driver, By.ID, "progress")
@@ -616,11 +620,9 @@ def run_mvp() -> int:
             body = json.loads(r.read().decode())
         assert body["delivery"], "delivery block missing"
         assert body["attention"], "attention block missing"
-        # 5276 is Closed with an open linked PR (10612) -> not delivered.
-        assert body["delivery"]["CNTRLPLANE-5276"]["state"] != "delivered"
-        # 5198 is Closed with no associated PR and complete coverage ->
-        # legitimately without PR (finished).
-        assert body["delivery"]["CNTRLPLANE-5198"]["state"] == "without_pr"
+        for key in ("CNTRLPLANE-5276", "CNTRLPLANE-5198"):
+            assert body["delivery"][key]["jira_completed"]
+            assert body["delivery"][key]["state"] == "unverifiable"
 
         # 5. attention filters in the DOM with context
         att = driver.find_element(By.ID, "attention")
@@ -707,6 +709,7 @@ def run_mvp() -> int:
         new_storage = Storage(os.path.join(harness2.tmp.name,
                                            "feature-atlas.db"))
         harness2.httpd.storage = new_storage
+        harness2.httpd.coordinator.storage = new_storage
         _srv.FeatureAtlasHandler.storage = new_storage
         # Point the restarted server at the same mocks (still running).
         harness2.httpd.jira_client = jc

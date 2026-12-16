@@ -627,11 +627,9 @@ def run_mvp() -> int:
         g = body2["progress"]["global"]
         assert g["total"] == 3 and g["completed"] == 2, g
         d = body2["delivery"]
-        # 5198: Closed, no associated PR, complete coverage -> without_pr.
-        assert d["CNTRLPLANE-5198"]["state"] == "without_pr"
-        # 5276: Closed, open linked PR 10612 (valid main) -> pending.
-        assert d["CNTRLPLANE-5276"]["state"] in ("pending_pr",
-                                                 "backport_pending")
+        for key in ("CNTRLPLANE-5198", "CNTRLPLANE-5276"):
+            assert d[key]["jira_completed"]
+            assert d[key]["state"] == "unverifiable"
         # 5200: In Progress -> pending_jira regardless of PRs.
         assert d["CNTRLPLANE-5200"]["state"] == "pending_jira"
         # No second global delivery percentage.
@@ -687,6 +685,7 @@ def run_mvp() -> int:
         h2.httpd.storage = Storage(os.path.join(h2.tmp.name,
                                                 "feature-atlas.db"))
         _srv.FeatureAtlasHandler.storage = h2.httpd.storage
+        h2.httpd.coordinator.storage = h2.httpd.storage
         h2.httpd.jira_client = jc
         h2.httpd.gh_client = gc
         wait_for(h2.url)

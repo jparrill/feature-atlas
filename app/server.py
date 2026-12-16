@@ -206,6 +206,8 @@ def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
                     p = None
                 if p:
                     prs[ident] = p
+                else:
+                    complete_all = False
     # Enrich each PR with review/CI/conflict (bounded, per-PR).
     enriched: dict[str, dict] = {}
     for ident, p in prs.items():
@@ -217,6 +219,8 @@ def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
             full["review"] = None
             full["conflict"] = github._conflict(p.get("mergeable"),
                                                 p.get("mergeable_state"))
+        if not full or full.get("checks") is None or full.get("review") is None:
+            complete_all = False
         enriched[ident] = full or dict(p)
     # One logical association per (key, repo, number); multiple evidences
     # (dev link + text) merge without losing provenance.
@@ -286,6 +290,9 @@ def _assemble_project(rel: dict, storage: Storage, release_id: int) -> dict:
         prs = prs_payload.get("prs", {})
         associations = prs_payload.get("associations", {})
         coverage = prs_payload.get("coverage", {})
+    if any((storage.source_state(release_id, src) or {}).get("error")
+           for src in (JIRA_SOURCE, GITHUB_SOURCE)):
+        coverage = {key: {"complete": False} for key in sc}
     map_data = prmod.attach_prs(map_data, prs, associations, coverage)
     pr_counts = prmod.pr_counts(map_data)
     graph = storage.load_graph(release_id)
@@ -325,19 +332,25 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
     keys = scope_keys(rel, manual)
 
     # --- Jira (independent) -------------------------------------------
-    # scope.discover records per-key errors instead of raising; the source is
-    # treated as failed when none of the scope references could be verified
-    # (e.g. Jira unreachable), in which case the previous graph is kept.
     discovery = scope.discover(jira_client.fetch_full,
                                jira_client.list_children, keys,
                                manual=[m["key"] for m in manual])
     items = list(discovery["issues"].values())
     verified = [i for i in items if not i.get("error")]
-    if not verified:
-        # Total Jira failure: keep the previous graph and record the reason.
+    previous = storage.load_graph(release_id)
+    for issue in verified:
+        old = (previous or {}).get("issues", {}).get(issue["key"], {})
+        if ((old.get("links") and not issue["links_read"]) or
+                (old.get("dev_links") and not issue["dev_read"])):
+            discovery["complete"] = False
+    if not discovery["complete"]:
+        # Commit a replacement only after complete traversal. Keep verified
+        # initial data visible if no previous snapshot exists.
+        if verified and previous is None:
+            storage.save_graph(release_id, discovery)
         reason = next((i["error"] for i in items if i.get("error")),
-                      "Jira no verificable")
-        storage.save_source_state(release_id, JIRA_SOURCE, error=reason)
+                      "Cobertura Jira incompleta")
+        storage.save_source_state(release_id, JIRA_SOURCE, error=reason, complete=False)
         log.warning("Jira refresh failed for release %s: %s",
                     release_id, reason)
     else:
@@ -355,10 +368,9 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
     graph = storage.load_graph(release_id)
 
     # --- GitHub (independent; needs a Jira discovery to search against) --
-    if verified and gh_client is not None and gh_client.api_url:
+    if graph and gh_client is not None and gh_client.api_url:
         prs, associations, coverage = discover_prs(
-            storage, gh_client, discovery,
-            list(discovery["issues"].keys()))
+            storage, gh_client, graph, list(graph["issues"]))
         # discover_prs records per-key coverage instead of raising. The
         # source is treated as failed when no key could be verified (e.g.
         # GitHub unreachable / rate limited), in which case the previous PR
@@ -366,7 +378,7 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
         any_complete = any(c.get("complete") for c in coverage.values())
         if not any_complete and coverage:
             storage.save_source_state(release_id, GITHUB_SOURCE,
-                                      error="GitHub no verificable")
+                                      error="GitHub no verificable", complete=False)
             log.warning("GitHub refresh failed for release %s", release_id)
         else:
             storage.save_prs(release_id, {
@@ -771,10 +783,11 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         data = _serve_project(self.storage, rel["id"])
         # Opening a project that has no data yet, or whose data is stale,
         # starts a background refresh (coalesced; never duplicate).
-        if self.coordinator is not None and _needs_refresh(self.storage,
-                                                           rel["id"]):
-            self.coordinator.request_refresh(
-                rel["id"], self.jira_client, self.gh_client)
+        if (not urllib.parse.urlsplit(self.path).query and self.coordinator
+                and _needs_refresh(self.storage, rel["id"])):
+            threading.Thread(target=self.coordinator.request_refresh,
+                             args=(rel["id"], self.jira_client, self.gh_client),
+                             daemon=True).start()
         self._json(200, data)
 
     def _read_form(self) -> dict:
@@ -870,13 +883,16 @@ class _Scheduler:
         self._thread.start()
 
     def _run(self):
-        self._stop.wait(self.start_delay)
-        while not self._stop.is_set():
-            self._pass()
-            self._stop.wait(self.interval)
+        if self._stop.wait(self.start_delay):
+            return
+        self._pass()
+        while not self._stop.wait(self.interval):
+            self._pass(periodic=True)
 
-    def _pass(self):
-        for rel in self.coordinator.due_releases():
+    def _pass(self, periodic=False):
+        releases = (self.coordinator.storage.all_releases() if periodic
+                    else self.coordinator.due_releases())
+        for rel in releases:
             if self._stop.is_set():
                 break
             # due_releases already consumed any pending flag; coalescing is

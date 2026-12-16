@@ -88,9 +88,9 @@ class RefreshHttpBase(unittest.TestCase):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = val
-        self.tmp.cleanup()
         self.httpd.shutdown()
         self.httpd.storage.close()
+        self.tmp.cleanup()
         self.jira.stop()
         self.gh.stop()
 
@@ -116,15 +116,25 @@ class TestOpenStale(RefreshHttpBase):
         # Open the project: it must immediately serve the last valid map
         # (which does NOT yet have the new epic) and start a background
         # refresh.
-        code, proj = get_json(self.base + "/api/projects")
+        gate = threading.Event()
+        fetch = jira.JiraClient.fetch_full
+        def slow(client, key):
+            gate.wait(3)
+            return fetch(client, key)
+        with mock.patch.object(jira.JiraClient, "fetch_full", slow):
+            start = time.monotonic()
+            code, proj = get_json(self.base + "/api/projects")
+            gate.set()
+            self.assertLess(time.monotonic() - start, 2)
+        self.assertNotIn("CNTRLPLANE-5197", json.dumps(proj["map"]))
         self.assertEqual(code, 200)
         # The background refresh is async; poll until the new epic appears.
         deadline = time.time() + 5
         seen_new = False
         while time.time() < deadline:
-            _, proj = get_json(self.base + "/api/projects")
+            _, proj = get_json(self.base + "/api/projects?cached=1")
             text = json.dumps(proj)
-            if "CNTRLPLANE-5197" in text:
+            if "CNTRLPLANE-5197" in text and proj["sync"]["state"] == "ok":
                 seen_new = True
                 break
             time.sleep(0.1)
@@ -246,13 +256,29 @@ class TestIndependentFailures(RefreshHttpBase):
         # Global state not ok.
         self.assertNotEqual(body2["sync"]["state"], "ok")
 
+    def test_partial_children_preserve_graph_until_confirmed_removal(self):
+        self.jira.issues["DEV-42"] = {"summary": "Epic", "type": "Epic",
+                                     "status": "Open", "parent": "OCPSTRAT-4135"}
+        _, before = self.create(name="OCP 4.19", branch_cut="2026-12-31",
+                                references="OCPSTRAT-4135")
+        self.assertIn("DEV-42", json.dumps(before["map"]))
+        del self.jira.issues["DEV-42"]
+        with mock.patch.object(jira.JiraClient, "list_children", side_effect=TimeoutError):
+            _, partial = post_form(self.base + "/api/retry", {})
+        self.assertIn("DEV-42", json.dumps(partial["map"]))
+        self.assertTrue(partial["sync"]["sources"]["jira"]["error"])
+        _, after = post_form(self.base + "/api/retry", {})
+        self.assertNotIn("DEV-42", json.dumps(after["map"]))
+
     def test_jira_down_keeps_hierarchy_github_updates(self):
         self.create(name="OCP 4.19", branch_cut="2026-12-31",
                     references="OCPSTRAT-4135")
+        self.gh.prs["openshift/hypershift"][0]["title"] = "OCPSTRAT-4135 new PR"
         # Jira goes down.
         self.jira.fail = True
         code, body = post_form(self.base + "/api/retry", {})
         self.assertEqual(code, 200)
+        self.assertIn("10612", json.dumps(body["map"]))
         # Previous hierarchy preserved (OCPSTRAT-4135 still present).
         self.assertIn("OCPSTRAT-4135", json.dumps(body))
         jira_src = body["sync"]["sources"]["jira"]

@@ -312,7 +312,9 @@
 
   var openState = {};
 
+  var snapshot;
   function render(data) {
+    snapshot = JSON.stringify(data);
     show($("#project-form"), false);
     show($("#empty-state"), false);
     if (!data.release) {
@@ -339,8 +341,7 @@
     var state = $("#sync-state");
     var ul = $("#initiatives");
     var initiatives = data.map && data.map.initiatives;
-    if (!initiatives || !initiatives.length ||
-        ["syncing", "stale", "partial"].indexOf(data.sync.state) !== -1)
+    if (!initiatives || !initiatives.length)
       ul.textContent = "";
     state.classList.remove("error");
     show($("#retry-sync"), false);
@@ -374,11 +375,13 @@
       });
     } else if (data.sync.state === "stale") {
       state.textContent = "Datos antiguos: se está actualizando en segundo plano.";
-    } else if (data.sync.state === "partial") {
+    } else if (data.sync.state === "partial" || data.sync.state === "error") {
       state.textContent = "Actualización parcial: alguna fuente no está disponible.";
       state.classList.add("error");
     } else {
       state.textContent = "Mapa disponible";
+    }
+    if (data.map || data.sync.state === "ok") {
       if (initiatives && initiatives.length) {
         initiatives.forEach(function (init, index) {
           var current = ul.children[index];
@@ -530,5 +533,21 @@
     });
     wireToggle();
     load();
+    async function poll() {
+      try {
+        if (document.hidden || $("#project-view").hidden) return;
+        var previous = snapshot;
+        var response = await fetch(prefix + "/api/projects?cached=1", {cache: "no-store"});
+        if (!response.ok) return;
+        var data = await response.json();
+        if (snapshot === previous && !$("#project-view").hidden &&
+            JSON.stringify(data) !== previous) render(data);
+      } catch (_) {
+        // Keep the last view until the next successful read.
+      } finally {
+        setTimeout(poll, 5000);
+      }
+    }
+    setTimeout(poll, 5000);
   });
 })();

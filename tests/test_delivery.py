@@ -53,7 +53,7 @@ class TestStoryDelivery(unittest.TestCase):
                                              "merged", base="main")}
         assoc = {"S-1": [_assoc("openshift/hypershift", 1)]}
         d = delivery.assess_delivery(issue, assoc, prs, "4.19",
-                                     CORRESPONDENCE)
+                                     CORRESPONDENCE, necessary={issue["key"]: list(prs)})
         self.assertEqual(d["state"], delivery.DELIVERED)
         self.assertTrue(d["jira_completed"])
 
@@ -63,7 +63,7 @@ class TestStoryDelivery(unittest.TestCase):
                                              "open", base="main")}
         assoc = {"S-1": [_assoc("openshift/hypershift", 1)]}
         d = delivery.assess_delivery(issue, assoc, prs, "4.19",
-                                     CORRESPONDENCE)
+                                     CORRESPONDENCE, necessary={issue["key"]: list(prs)})
         self.assertEqual(d["state"], delivery.PENDING_PR)
         self.assertTrue(d["jira_completed"])
         self.assertIn("openshift/hypershift#1", d["pending_prs"])
@@ -74,7 +74,7 @@ class TestStoryDelivery(unittest.TestCase):
                                              "draft", base="main")}
         assoc = {"S-1": [_assoc("openshift/hypershift", 1)]}
         d = delivery.assess_delivery(issue, assoc, prs, "4.19",
-                                     CORRESPONDENCE)
+                                     CORRESPONDENCE, necessary={issue["key"]: list(prs)})
         self.assertEqual(d["state"], delivery.PENDING_PR)
         self.assertIn("openshift/hypershift#1", d["pending_prs"])
 
@@ -101,7 +101,7 @@ class TestStoryDelivery(unittest.TestCase):
                                              "merged", base="main")}
         assoc = {"S-1": [_assoc("openshift/hypershift", 1)]}
         d = delivery.assess_delivery(issue, assoc, prs, "4.19",
-                                     CORRESPONDENCE)
+                                     CORRESPONDENCE, necessary={issue["key"]: list(prs)})
         self.assertEqual(d["state"], delivery.PENDING_JIRA)
         self.assertFalse(d["jira_completed"])
 
@@ -113,7 +113,7 @@ class TestOcpbugsDelivery(unittest.TestCase):
                                              "merged", base="main")}
         assoc = {"OCPBUGS-7": [_assoc("openshift/hypershift", 1)]}
         d = delivery.assess_delivery(issue, assoc, prs, "4.19",
-                                     CORRESPONDENCE)
+                                     CORRESPONDENCE, necessary={issue["key"]: list(prs)})
         self.assertEqual(d["state"], delivery.DELIVERED)
         self.assertTrue(d["jira_completed"])
         self.assertEqual(d["workflow"], "ocpbugs")
@@ -124,7 +124,7 @@ class TestOcpbugsDelivery(unittest.TestCase):
                                              "merged", base="main")}
         assoc = {"OCPBUGS-8": [_assoc("openshift/hypershift", 1)]}
         d = delivery.assess_delivery(issue, assoc, prs, "4.19",
-                                     CORRESPONDENCE)
+                                     CORRESPONDENCE, necessary={issue["key"]: list(prs)})
         self.assertEqual(d["state"], delivery.DELIVERED)
 
     def test_closed_bug_is_not_completed_in_ocpbugs_workflow(self):
@@ -138,14 +138,10 @@ class TestOcpbugsDelivery(unittest.TestCase):
 
 class TestWithoutPr(unittest.TestCase):
     def test_closed_task_without_pr_evidence_is_finished(self):
-        # Positive domain evidence that the work is legitimately without PR:
-        # a complete, sufficiently covered search found nothing (coverage
-        # True, no associations). This is the only way absence proves the
-        # condition (decisions §5.5 / D-04).
         issue = _issue("T-1", "Closed", "Task")
         d = delivery.assess_delivery(issue, {}, {}, "4.19",
                                      CORRESPONDENCE,
-                                     coverage={"T-1": {"complete": True}})
+                                     necessary={"T-1": []})
         self.assertEqual(d["state"], delivery.WITHOUT_PR)
         self.assertTrue(d["jira_completed"])
 
@@ -174,13 +170,7 @@ class TestWithoutPr(unittest.TestCase):
 
 
 class TestNecessityAndBranches(unittest.TestCase):
-    def test_textual_reference_associated_pr_counts_as_required(self):
-        # Association by text is EVIDENCE of a real relationship and, per the
-        # approved rule (spec §4.9 table), the associated PRs form the
-        # necessary set: a text-associated open PR in a valid destination
-        # makes delivery pending and identifies the PR. (The deferred
-        # decision D-05 is about distinguishing mandatory/superseded PRs
-        # within a larger set, not about ignoring an associated PR.)
+    def test_textual_reference_does_not_establish_necessity(self):
         issue = _issue("S-1", "Closed", "Story")
         prs = {"openshift/hypershift#1": _pr("openshift/hypershift", 1,
                                              "open", base="main")}
@@ -189,8 +179,8 @@ class TestNecessityAndBranches(unittest.TestCase):
         d = delivery.assess_delivery(issue, assoc_text, prs, "4.19",
                                      CORRESPONDENCE,
                                      coverage={"S-1": {"complete": True}})
-        self.assertEqual(d["state"], delivery.PENDING_PR)
-        self.assertIn("openshift/hypershift#1", d["pending_prs"])
+        self.assertEqual(d["state"], delivery.UNVERIFIABLE)
+        self.assertEqual(d["pending_prs"], [])
 
     def test_necessary_pr_open_is_pending(self):
         # Once the domain decision marks the PR as necessary (``necessary``),

@@ -129,25 +129,19 @@ class TestDeliveryHttp(unittest.TestCase):
         self.assertIn("CNTRLPLANE-5198", body["delivery"])
         self.assertIn("OCPSTRAT-4135", body["delivery"])
 
-    def test_closed_story_open_pr_is_pending_pr(self):
+    def test_empty_search_does_not_prove_exemption(self):
         body = self._create()
         d = self._delivery_by_key(body)["CNTRLPLANE-5198"]
-        # 10612 (open, main) is associated by text to 5198's sibling 5200
-        # only; check the actual associations: 10612's title has 5200, body
-        # 5276. 5198 has no PRs of its own in the mock -> without_pr? No:
-        # coverage is complete and no association -> legitimately without PR.
-        # (MockGithub default has no PR mentioning 5198.)
-        self.assertEqual(d["state"], "without_pr")
+        self.assertEqual(d["state"], "unverifiable")
         self.assertTrue(d["jira_completed"])
 
-    def test_closed_task_with_open_linked_pr_is_pending(self):
+    def test_link_does_not_imply_necessity(self):
         body = self._create()
         d = self._delivery_by_key(body)["CNTRLPLANE-5276"]
-        # 5276 has a dev link to 10612 (open on main, valid for 4.19 in
-        # hypershift): Jira completed, PR not merged -> pending.
         self.assertTrue(d["jira_completed"])
-        self.assertIn(d["state"], ("pending_pr", "backport_pending"))
-        self.assertIn("openshift/hypershift#10612", d["pending_prs"])
+        self.assertEqual(d["state"], "unverifiable")
+        self.assertEqual(d["pending_prs"], [])
+        self.assertIn("10612", json.dumps(body["map"]))
 
     def test_verified_bug_open_backport_pr(self):
         body = self._create()
@@ -155,8 +149,7 @@ class TestDeliveryHttp(unittest.TestCase):
         # The bug is completed (Verified) under its own workflow.
         self.assertTrue(d["jira_completed"])
         self.assertEqual(d["workflow"], "ocpbugs")
-        # PRs associated to 777? Mock has none mentioning 777 -> without_pr.
-        self.assertEqual(d["state"], "without_pr")
+        self.assertEqual(d["state"], "unverifiable")
 
     def test_progress_unchanged_by_delivery(self):
         body = self._create()
@@ -203,12 +196,8 @@ class TestDeliveryHttp(unittest.TestCase):
         code, body2 = _post(self.base + "/api/retry", {})
         assert code == 200
         d = body2["delivery"]["CNTRLPLANE-5199"]
-        # 5199 is now Closed; its PR 10614 (draft, main) is associated by
-        # text ("Draft for CNTRLPLANE-5201" — no, 10614 mentions 5201).
-        # Mock: 10614 title "WIP: CNTRLPLANE-5201 draft" -> not 5199.
-        # So 5199 has no associated PRs and complete coverage -> without_pr.
         self.assertTrue(d["jira_completed"])
-        self.assertEqual(d["state"], "without_pr")
+        self.assertEqual(d["state"], "unverifiable")
 
 
 if __name__ == "__main__":

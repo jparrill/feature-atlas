@@ -133,6 +133,9 @@ class GithubClient:
             "url": data.get("html_url") or _canonical_url(repo, number, ""),
             "base_ref": (data.get("base") or {}).get("ref"),
             "head_ref": (data.get("head") or {}).get("ref"),
+            "head_sha": (data.get("head") or {}).get("sha"),
+            "review_decision": data.get("review_decision"),
+            "review_comments": data.get("review_comments"),
             "merged": bool(data.get("merged_at")),
             "draft": bool(data.get("draft")),
             "mergeable": data.get("mergeable"),
@@ -158,22 +161,18 @@ class GithubClient:
         if not self.api_url:
             raise GithubError("GitHub no está configurado (GITHUB_API_URL ausente)")
         out: list[dict] = []
-        complete = True
+        complete = bool(self.repos)
         for repo in self.repos:
-            q = f"repo:{repo} is:pr {key}"
+            q = f"repo:{repo} is:pr in:title,body {key}"
             url = (f"{self.api_url}/search/issues?q="
                    + urllib.parse.quote(q) + "&per_page=30")
             try:
                 data = self._request(url)
-            except GithubError as exc:
-                if exc.message.endswith(" 404"):
-                    continue
-                # Rate limit or other failure: limited coverage.
+            except GithubError:
                 complete = False
                 continue
-            total = data.get("total_count", 0)
             items = data.get("items", [])
-            if total > len(items):
+            if data.get("incomplete_results") or data.get("total_count") != len(items) or "items" not in data:
                 complete = False
             out.extend(_sanitize(i, repo) for i in items)
         return out, complete
@@ -197,6 +196,8 @@ class GithubClient:
         try:
             data = self._request(url)
         except GithubError:
+            return None
+        if data.get("total_count") != len(data.get("check_runs", [])):
             return None
         return _checks_summary({
             "total_count": data.get("total_count", 0),

@@ -137,6 +137,8 @@ def _issue_payload(client: Callable[[str], Mapping], key: str) -> dict:
         "error": None,
         "parent": data.get("parent"),
         "links": links,
+        "links_read": data.get("links_read", True),
+        "dev_read": data.get("dev_read", True),
         "target_versions": data.get("target_versions"),
         "dev_links": data.get("dev_links") or [],
     }
@@ -189,6 +191,7 @@ def discover(client: Callable[[str], Mapping],
     for raw in list(roots) + list(manual):
         enqueue(raw, "root")
 
+    complete = True
     while queue and len(issues) < max_nodes:
         key, via = queue.pop(0)
         if key in issues:
@@ -204,6 +207,7 @@ def discover(client: Callable[[str], Mapping],
             try:
                 kids = list_children(issue["key"])
             except Exception:  # noqa: BLE001 - partial coverage, not a crash
+                complete = False
                 kids = []
             for child in kids:
                 add_edge(issue["key"], child, "child", True)
@@ -215,7 +219,9 @@ def discover(client: Callable[[str], Mapping],
             # never add scope, so they are never expanded as hierarchy roots.
             enqueue(ln["key"], "related")
 
-    return {"issues": issues, "edges": edges}
+    return {"issues": issues, "edges": edges,
+            "complete": complete and not queue and
+            not any(i.get("error") for i in issues.values())}
 
 
 def compute_scope(discovery: Mapping,

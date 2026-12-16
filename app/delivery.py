@@ -18,9 +18,8 @@ Rules (spec §4.9, decisions §5.5 / §5.4, provisional D-04..D-06):
 * OCPBUGS (Bug, OCPBUGS prefix): the Jira condition is ``Done`` or
   ``Verified`` (its own workflow); the PR condition is the same.
 * A task legitimately without PR is finished at its Jira completion state
-  without any manual mark: the ONLY evidence that proves the condition is a
-  complete, sufficiently covered search that found no PR (coverage complete
-  and no associations). An empty or failed query never proves it (D-04).
+  without any manual mark. An explicit empty necessary set represents
+  this domain evidence; search results alone cannot supply it.
 * A textual reference (or any association) never makes a PR mandatory by
   itself (spec §4.5). When the necessity of a PR, the legitimacy of a
   no-PR task, or the release-branch correspondence is uncertain, delivery is
@@ -116,18 +115,9 @@ def assess_delivery(issue: Mapping,
     completed = jira_completed(issue)
     workflow = "ocpbugs" if _is_ocpbugs(key) else "generic"
 
-    mandatory = necessary.get(key, []) or []
-    assoc = associations.get(key, []) or []
-    # The issue's associated PRs, deduplicated by identity.
-    ids: list[str] = []
-    for a in assoc:
-        ident = _pr_ident(a["repo"], a["number"])
-        if ident not in ids:
-            ids.append(ident)
-    # Working set of PRs whose merge is required for delivery: an explicit
-    # domain decision (``necessary``) when provided, otherwise the associated
-    # PRs (spec §4.9 table treats the associated PRs as the necessary set).
-    required = list(mandatory) if mandatory else ids
+    required = necessary.get(key)
+    if required and coverage.get(key, {}).get("complete") is False:
+        required = None
 
     reasons: list[dict] = []
     pending_prs: list[str] = []
@@ -136,14 +126,10 @@ def assess_delivery(issue: Mapping,
         repo_map = correspondence.get(repo)
         if not repo_map:
             return False
-        return repo_map.get(release) == base
+        return bool(base) and repo_map.get(release) == base
 
     if not required:
-        # No associated PRs and no mandatory PRs.
-        cov = coverage.get(key)
-        if cov is not None and cov.get("complete"):
-            # A complete, sufficiently covered search found nothing: the work
-            # is legitimately without PR (the only evidence that proves it).
+        if required == []:
             if completed:
                 return {"state": WITHOUT_PR, "jira_completed": True,
                         "workflow": workflow,
@@ -163,9 +149,6 @@ def assess_delivery(issue: Mapping,
                 "workflow": workflow,
                 "pending_prs": [], "reasons": reasons}
 
-    # A set of PRs whose merge is required for delivery is known (explicit
-    # domain decision, or the associated PRs per spec §4.9). Every one must
-    # be merged in a destination valid for the release.
     unverifiable_reason = None
     for ident in required:
         pr = prs.get(ident)
@@ -179,7 +162,7 @@ def assess_delivery(issue: Mapping,
             if valid_base(pr["repo"], base):
                 continue
             pending_prs.append(ident)
-            if correspondence.get(pr["repo"]):
+            if base and correspondence.get(pr["repo"], {}).get(release):
                 # The repository has established correspondence and this
                 # branch is not the valid one: a concrete incompatibility.
                 reasons.append({"kind": "branch",

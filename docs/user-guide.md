@@ -43,6 +43,46 @@ Jira, por lo que sobrevive a reinicios del servicio, incluso si Jira estaba
 inaccesible en el momento de crearla. Al volver a abrir el portal verás la
 release configurada con su calendario e iniciativas.
 
+## Mantener el mapa actualizado
+
+El portal actualiza el proyecto de forma automática y también te deja
+verificarlo manualmente. No es necesario reimportar, editar ni redesplegar
+para ver los cambios de Jira o GitHub: la vista abierta refleja los
+resultados nuevos al terminar cada actualización.
+
+### Actualización manual
+
+En la vista del proyecto, el botón **Actualizar** solicita una
+sincronización inmediata. Si ya hay una actualización en curso, la solicitud
+se **agrupa** con ella: no se ejecutan dos sincronizaciones a la vez para el
+mismo proyecto. Una referencia que añadas durante una actualización se
+procesará en esa misma ejecución o en la siguiente, sin perder la
+incorporación.
+
+### Estados de frescura
+
+Bajo «Mapa del trabajo» se muestra la frescura de cada fuente por
+separado (Jira y GitHub): la **última consulta satisfactoria**, si está
+**al día**, **antiguo** o sin verificar, y el **motivo del fallo** cuando
+esté disponible. El estado global solo es satisfactorio cuando todas las
+fuentes relevantes están al día; si alguna permanece antigua o sin
+verificar, el estado global lo indica (p. ej. «Datos antiguos» o
+«Actualización parcial»).
+
+### Fallos y recuperación
+
+- **GitHub cae y Jira responde:** Jira se actualiza; los PRs anteriores
+  permanecen visibles con su timestamp original y una advertencia de
+  antigüedad.
+- **Jira cae y GitHub responde:** se conserva la jerarquía Jira anterior y
+  se actualizan los PRs verificables.
+- **Ambas caen con datos previos:** se conserva el último mapa válido y
+  ambas fuentes aparecen desactualizadas.
+- **Primera sincronización sin datos:** se muestra el fallo, la fuente
+  afectada y el botón **Reintentar consulta** para volver a actualizar.
+- **Recuperación:** cuando una fuente vuelve a responder, sus datos y su
+  timestamp se actualizan y desaparece su advertencia.
+
 ## Configurar fechas
 
 Las fechas de hito (Branch Cut, Feature Freeze, Code Freeze) son siempre

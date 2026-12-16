@@ -269,6 +269,8 @@
     ul.textContent = "";
     state.classList.remove("error");
     show($("#retry-sync"), false);
+    show($("#manual-refresh"), true);
+    renderFreshness(data.sync);
 
     var counts = $("#scope-counts");
     if (data.counts) {
@@ -293,10 +295,13 @@
           '<span class="status">' + esc(i.error || "error") + "</span>";
         ul.appendChild(li);
       });
+    } else if (data.sync.state === "stale") {
+      state.textContent = "Datos antiguos: se está actualizando en segundo plano.";
+    } else if (data.sync.state === "partial") {
+      state.textContent = "Actualización parcial: alguna fuente no está disponible.";
+      state.classList.add("error");
     } else {
-      state.textContent = data.sync.synced_at
-        ? "Sincronizado " + data.sync.synced_at
-        : "Mapa disponible";
+      state.textContent = "Mapa disponible";
       if (data.map && data.map.initiatives && data.map.initiatives.length) {
         data.map.initiatives.forEach(function (init) {
           var row = issueRow(init, 0, null);
@@ -318,6 +323,35 @@
         });
       }
     }
+  }
+
+  function freshnessLabel(name, src) {
+    if (!src) return "";
+    var bits = [name];
+    if (src.last_ok_at) {
+      bits.push("última consulta: " + src.last_ok_at);
+    } else {
+      bits.push("aún no verificado");
+    }
+    if (src.error) {
+      bits.push("fallo: " + src.error);
+    } else if (src.state === "stale") {
+      bits.push("antiguo");
+    } else if (src.state === "ok") {
+      bits.push("al día");
+    }
+    return bits.join(" · ");
+  }
+
+  function renderFreshness(sync) {
+    var el = $("#source-freshness");
+    if (!el) return;
+    var src = (sync && sync.sources) || {};
+    var parts = [];
+    if (src.jira) parts.push(freshnessLabel("Jira", src.jira));
+    if (src.github) parts.push(freshnessLabel("GitHub", src.github));
+    el.textContent = parts.join("  |  ");
+    el.classList.toggle("stale", sync.state === "stale" || sync.state === "partial");
   }
 
   function load() {
@@ -348,12 +382,15 @@
   document.addEventListener("DOMContentLoaded", function () {
     $("#new-project").addEventListener("click", showForm);
     $("#empty-new").addEventListener("click", showForm);
-    $("#retry-sync").addEventListener("click", function () {
+    var doRetry = function () {
       fetch(prefix + "/api/retry", { method: "POST" })
         .then(function (r) { return r.json(); })
         .then(render)
         .catch(function () { $("#sync-state").textContent = "El reintento falló."; });
-    });
+    };
+    $("#retry-sync").addEventListener("click", doRetry);
+    var manual = $("#manual-refresh");
+    if (manual) manual.addEventListener("click", doRetry);
     document.getElementById("release-form").addEventListener("submit", function (ev) {
       ev.preventDefault();
       var form = ev.target;

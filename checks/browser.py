@@ -55,6 +55,8 @@ def main() -> int:
         return run_pull_requests()
     if scenario == "progress":
         return run_progress()
+    if scenario == "refresh":
+        return run_refresh()
     raise AssertionError(f"unknown scenario {scenario}")
 
 
@@ -409,6 +411,81 @@ def run_progress() -> int:
         # explanation present
         expl = driver.find_element(By.ID, "progress-explanation").text
         assert "Jira" in expl, expl
+
+        print("browser OK")
+        return 0
+    finally:
+        driver.quit()
+        try:
+            harness.stop()
+        except Exception:
+            pass
+
+
+def run_refresh() -> int:
+    """E2E refresh scenario: create a release, change Jira, click the manual
+    refresh button, and verify the open view updates without reimporting. Also
+    verifies the per-source freshness line renders.
+    """
+    import os
+    from tests.mock_jira import MockJira
+    from app import jira as jmod
+    from app import server as _srv
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.support import expected_conditions as EC
+
+    issues = {
+        "OCPSTRAT-4135": {
+            "summary": "Deterministic LB IP, Day 1", "status": "In Progress",
+            "type": "Feature",
+        },
+    }
+
+    harness = AppHarness()
+    harness.jira.stop()
+    harness.jira = MockJira(issues)
+    os.environ["JIRA_BASE_URL"] = harness.jira.base_url
+    client = jmod.JiraClient(base_url=harness.jira.base_url,
+                             user="gate-reader", token="gate-token-do-not-log")
+    harness.httpd.jira_client = client
+    _srv.FeatureAtlasHandler.jira_client = client
+    driver = make_driver()
+    try:
+        wait_for(harness.url)
+        driver.get(harness.url)
+        wait = WebDriverWait(driver, 10)
+
+        wait.until(EC.visibility_of_element_located((By.ID, "new-project"))).click()
+        wait.until(EC.visibility_of_element_located((By.ID, "project-form")))
+        driver.find_element(By.ID, "f-name").send_keys("OCP 4.19")
+        driver.execute_script(
+            "arguments[0].value = arguments[1];",
+            driver.find_element(By.ID, "f-branch-cut"), "2026-12-31")
+        driver.find_element(By.ID, "f-references").send_keys("OCPSTRAT-4135")
+        driver.find_element(By.CSS_SELECTOR,
+                            "#release-form button[type=submit]").click()
+
+        wait_visible(driver, By.ID, "project-view")
+        item = wait_visible(driver, By.CSS_SELECTOR, "#initiatives li")
+        assert "In Progress" in item.text, item.text
+
+        # The manual refresh button is available in the open view.
+        refresh_btn = driver.find_element(By.ID, "manual-refresh")
+        assert refresh_btn.is_displayed()
+
+        # Per-source freshness line renders (Jira verified).
+        fresh = driver.find_element(By.ID, "source-freshness").text
+        assert "Jira" in fresh, fresh
+
+        # Change Jira, click manual refresh, and verify the view updates
+        # without reimporting.
+        harness.jira.issues["OCPSTRAT-4135"]["status"] = "Release Pending"
+        refresh_btn.click()
+        WebDriverWait(driver, 10).until(
+            lambda d: "Release Pending" in
+            d.find_element(By.CSS_SELECTOR, "#initiatives li").text)
+        item = driver.find_element(By.CSS_SELECTOR, "#initiatives li")
+        assert "Release Pending" in item.text, item.text
 
         print("browser OK")
         return 0

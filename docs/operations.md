@@ -80,6 +80,36 @@ navegador:
   `GITHUB_REPOS`. Si la cobertura de la búsqueda es parcial o sin permisos, el
   estado resultante es «no verificable», nunca «ausencia confirmada».
 
+## Actualización y frescura
+
+El servicio mantiene cada proyecto actualizado con un coordinador por
+proyecto que consulta Jira y GitHub de forma independiente y persiste el
+último estado válido de cada fuente (spec §4.12–4.14).
+
+| Variable | Descripción | Por defecto |
+|---|---|---|
+| `FA_REFRESH_CADENCE` | Cadencia (en segundos) de la actualización periódica en segundo plano. | `1500` (25 minutos) |
+| `FA_FRESH_WINDOW` | Ventana de frescura (en segundos): por debajo de este umbral un proyecto se considera vigente y no se reactualiza al abrirlo. | `3600` (1 hora) |
+
+- **Arranque:** se encolan los proyectos nunca sincronizados o cuya última
+  consulta satisfactoria exceda la ventana de frescura; los vigentes no se
+  tocan.
+- **Apertura:** un proyecto vigente se sirve de inmediato; un proyecto
+  antiguo muestra el último mapa válido y lanza una actualización en segundo
+  plano.
+- **Persistencia por fuente:** cada fuente (Jira, GitHub) guarda su última
+  consulta satisfactoria, su error actual y su cobertura. Si una fuente
+  falla, los datos de la otra se actualizan y los de la que falló se
+  conservan con su timestamp original y una advertencia. Sin datos previos,
+  se preserva la configuración y se ofrece reintento.
+- **Deduplicación:** las solicitudes simultáneas (manual o programada) no
+  ejecutan dos sincronizaciones a la vez para el mismo proyecto; una
+  incorporación tardía se recoge en la ejecución en curso o en la siguiente.
+- **Reconciliación segura:** una relación descubierta solo se retira cuando
+  una consulta completa y satisfactoria confirma su desaparición; una página
+  incompleta, un error de permisos o un límite de peticiones conserva las
+  evidencias afectadas e indica cobertura incompleta.
+
 ## Build y tests offline
 
 Desde la raíz del repositorio:

@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import threading
+import time
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +28,54 @@ log = logging.getLogger("feature-atlas")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 DEFAULT_DB = os.environ.get("FA_DATA_DIR", "/var/lib/feature-atlas")
+
+# Refresh policy (configurable; see docs/operations notes in README).
+DEFAULT_CADENCE_SECONDS = 25 * 60       # periodic refresh cadence (~25 min)
+DEFAULT_FRESH_WINDOW_SECONDS = 60 * 60  # freshness window (1 h), independent
+
+JIRA_SOURCE = "jira"
+GITHUB_SOURCE = "github"
+
+
+def _clock() -> str:
+    """Current UTC time as ISO string; tests monkeypatch this for a
+    controlled clock."""
+    return datetime.datetime.now(datetime.UTC).isoformat()
+
+
+def _parse_iso(ts: str | None) -> datetime.datetime | None:
+    if not ts:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+
+
+def cadence_seconds() -> float:
+    try:
+        return float(os.environ.get("FA_REFRESH_CADENCE", DEFAULT_CADENCE_SECONDS))
+    except ValueError:
+        return float(DEFAULT_CADENCE_SECONDS)
+
+
+def fresh_window_seconds() -> float:
+    try:
+        return float(os.environ.get("FA_FRESH_WINDOW", DEFAULT_FRESH_WINDOW_SECONDS))
+    except ValueError:
+        return float(DEFAULT_FRESH_WINDOW_SECONDS)
+
+
+def is_stale(last_ok_at: str | None) -> bool:
+    """True when a source has never been verified or is older than the
+    configured freshness window."""
+    ts = _parse_iso(last_ok_at)
+    if ts is None:
+        return True
+    now = _parse_iso(_clock())
+    if now is None:
+        return True
+    return (now - ts).total_seconds() > fresh_window_seconds()
 
 
 def normalize_prefix(raw: str | None) -> str:
@@ -47,23 +96,30 @@ def today_str() -> str:
 def build_project_data(release_row: dict | None, items: list[dict],
                        map_data: dict | None = None, counts: dict | None = None,
                        pr_counts: dict | None = None,
-                       progress_data: dict | None = None) -> dict:
+                       progress_data: dict | None = None,
+                       sync_states: dict | None = None) -> dict:
     if release_row is None:
         return {"release": None, "header": None, "items": [],
                 "map": None, "counts": None, "pr_counts": None,
                 "progress": None,
                 "sync": {"state": "idle"}}
     header = release.project_header(release_row, today=today_str())
-    errors = [i for i in items if i.get("error")]
-    ok = [i for i in items if not i.get("error")]
-    if ok and not errors:
-        state = "ok"
-    elif ok and errors:
-        state = "partial"
-    elif errors:
-        state = "error"
+    if sync_states is not None:
+        sync_block = sync_states
     else:
-        state = "syncing"
+        # Backward-compatible fallback: derive a single state from items.
+        errors = [i for i in items if i.get("error")]
+        ok = [i for i in items if not i.get("error")]
+        if ok and not errors:
+            state = "ok"
+        elif ok and errors:
+            state = "partial"
+        elif errors:
+            state = "error"
+        else:
+            state = "syncing"
+        sync_block = {"global": state,
+                      "synced_at": next((i["synced_at"] for i in items if i.get("synced_at")), None)}
     return {
         "release": release_row,
         "header": header,
@@ -72,8 +128,7 @@ def build_project_data(release_row: dict | None, items: list[dict],
         "counts": counts,
         "pr_counts": pr_counts,
         "progress": progress_data,
-        "sync": {"state": state,
-                 "synced_at": next((i["synced_at"] for i in items if i.get("synced_at")), None)},
+        "sync": sync_block,
     }
 
 
@@ -86,7 +141,7 @@ def scope_keys(release_row: dict, manual: list[dict]) -> list[str]:
 
 
 def now_iso() -> str:
-    return datetime.datetime.now(datetime.UTC).isoformat()
+    return _clock()
 
 
 def _collect_scope_issues(discovery: dict) -> list[str]:
@@ -160,42 +215,291 @@ def discover_prs(storage: Storage, gh_client: github.GithubClient | None,
     return enriched, associations, coverage
 
 
-def refresh_project(storage: Storage, jira_client: jira.JiraClient,
-                    release_id: int, gh_client: github.GithubClient | None =
-                    None) -> dict:
-    """Run Jira discovery for the release's scope and persist the results.
+def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
+                release_id: int,
+                gh_client: github.GithubClient | None = None) -> dict:
+    """Refresh one project: Jira and GitHub are queried independently.
 
-    Roots are the initial references plus every manual addition; manual
-    additions keep their scope even if the discovered hierarchy does not reach
-    them. Returns the project data ready to serve.
+    Each source keeps its own persisted state (last successful query, error,
+    coverage). A failure of one source never blocks or invalidates the other:
+
+    * Jira success -> new graph, sync items and Jira timestamp.
+    * Jira failure -> previous graph/sync items are preserved; Jira records
+      the error and keeps its previous timestamp.
+    * GitHub success -> new PR snapshot (prs, associations, coverage) and
+      timestamp.
+    * GitHub failure (or Jira failure, which leaves no discovery to search)
+      -> the previous PR snapshot is preserved with its original timestamp.
+
+    Returns the project data ready to serve, built from the persisted
+    (last valid per source) state.
     """
     rel = storage.get_release(release_id)
     manual = storage.manual_refs(release_id)
     keys = scope_keys(rel, manual)
+
+    # --- Jira (independent) -------------------------------------------
+    # scope.discover records per-key errors instead of raising; the source is
+    # treated as failed when none of the scope references could be verified
+    # (e.g. Jira unreachable), in which case the previous graph is kept.
     discovery = scope.discover(jira_client.fetch_full,
                                jira_client.list_children, keys,
                                manual=[m["key"] for m in manual])
-    items = [i for i in discovery["issues"].values()]
-    storage.save_sync_items(release_id, [
-        {"key": i["key"], "title": i.get("title"), "status": i.get("status"),
-         "url": i.get("url"), "error": i.get("error")} for i in items])
-    storage.save_graph(release_id, discovery)
-    sc = scope.compute_scope(discovery,
+    items = list(discovery["issues"].values())
+    verified = [i for i in items if not i.get("error")]
+    if not verified:
+        # Total Jira failure: keep the previous graph and record the reason.
+        reason = next((i["error"] for i in items if i.get("error")),
+                      "Jira no verificable")
+        storage.save_source_state(release_id, JIRA_SOURCE, error=reason)
+        log.warning("Jira refresh failed for release %s: %s",
+                    release_id, reason)
+    else:
+        storage.save_sync_items(release_id, [
+            {"key": i["key"], "title": i.get("title"),
+             "status": i.get("status"), "url": i.get("url"),
+             "error": i.get("error")} for i in items])
+        storage.save_graph(release_id, discovery)
+        storage.save_source_state(release_id, JIRA_SOURCE,
+                                  last_ok_at=now_iso(), error=None,
+                                  complete=True)
+
+    # Serve from the last persisted graph (new one on success, previous on
+    # failure).
+    graph = storage.load_graph(release_id)
+
+    # --- GitHub (independent; needs a Jira discovery to search against) --
+    if verified and gh_client is not None and gh_client.api_url:
+        prs, associations, coverage = discover_prs(
+            storage, gh_client, discovery,
+            list(discovery["issues"].keys()))
+        # discover_prs records per-key coverage instead of raising. The
+        # source is treated as failed when no key could be verified (e.g.
+        # GitHub unreachable / rate limited), in which case the previous PR
+        # snapshot is preserved with its original timestamp.
+        any_complete = any(c.get("complete") for c in coverage.values())
+        if not any_complete and coverage:
+            storage.save_source_state(release_id, GITHUB_SOURCE,
+                                      error="GitHub no verificable")
+            log.warning("GitHub refresh failed for release %s", release_id)
+        else:
+            storage.save_prs(release_id, {
+                "prs": prs, "associations": associations,
+                "coverage": coverage})
+            storage.save_source_state(release_id, GITHUB_SOURCE,
+                                      last_ok_at=now_iso(), error=None,
+                                      complete=True)
+
+    # --- Assemble the response from persisted (last valid) state --------
+    if graph is None:
+        return build_project_data(rel, storage.sync_items(release_id),
+                                  None, None,
+                                  sync_states=source_states_view(storage,
+                                                                 release_id))
+    sc = scope.compute_scope(graph,
                              roots=[r["key"] for r in rel["references"]],
                              manual=[m["key"] for m in manual])
-    map_data = scope.build_map(discovery, sc, rel["name"])
+    map_data = scope.build_map(graph, sc, rel["name"])
     counts = scope.scope_counts(map_data)
-    prog = progress.compute_progress(discovery, sc)
-    # Discover PRs (Jira dev links + exact text references) and attach them.
-    gh_client = gh_client if gh_client is not None \
-        else getattr(FeatureAtlasHandler, "gh_client", None)
-    prs, associations, coverage = discover_prs(storage, gh_client,
-                                               discovery,
-                                               list(discovery["issues"].keys()))
+    prog = progress.compute_progress(graph, sc)
+    prs_payload = storage.load_prs(release_id)
+    if prs_payload is None:
+        prs, associations, coverage = {}, {}, {}
+    else:
+        prs = prs_payload.get("prs", {})
+        associations = prs_payload.get("associations", {})
+        coverage = prs_payload.get("coverage", {})
     map_data = prmod.attach_prs(map_data, prs, associations, coverage)
     pr_counts = prmod.pr_counts(map_data)
     return build_project_data(rel, storage.sync_items(release_id),
-                              map_data, counts, pr_counts, prog)
+                              map_data, counts, pr_counts, prog,
+                              sync_states=source_states_view(storage,
+                                                             release_id))
+
+
+def _configured_sources() -> list[str]:
+    """Sources that are actually configured (Jira always relevant; GitHub
+    only when an API URL is set). An unconfigured source is not relevant and
+    must not block a satisfactory global state."""
+    sources = [JIRA_SOURCE]
+    gh = getattr(FeatureAtlasHandler, "gh_client", None)
+    if gh is not None and gh.api_url:
+        sources.append(GITHUB_SOURCE)
+    return sources
+
+
+def source_states_view(storage: Storage, release_id: int) -> dict:
+    """Per-source freshness view for the project payload.
+
+    Each source reports: last successful query (or None), current error
+    (or None), and a state among ``ok`` (fresh), ``stale`` (verified but
+    older than the freshness window), ``error`` (last attempt failed and is
+    fresh enough to be shown), and ``never`` (no successful query yet).
+    The global state is only ``ok`` when every configured source is fresh;
+    otherwise it is ``partial``/``stale``/``error``/``syncing``.
+    """
+    out: dict = {}
+    for source in (JIRA_SOURCE, GITHUB_SOURCE):
+        st = storage.source_state(release_id, source)
+        if st is None or st["last_ok_at"] is None:
+            state = "never"
+        elif st["error"] and is_stale(st["last_ok_at"]) is False:
+            # A fresh failure: show the error, data is as of last ok.
+            state = "error"
+        elif is_stale(st["last_ok_at"]):
+            state = "stale"
+        else:
+            state = "ok"
+        out[source] = {
+            "last_ok_at": st["last_ok_at"] if st else None,
+            "error": st["error"] if st else None,
+            "state": state,
+        }
+    relevant = [out[s] for s in _configured_sources()]
+    states = {v["state"] for v in relevant}
+    has_error = any(v["error"] for v in relevant)
+    # Global state: only "ok" when every source is fresh (spec §4.14). A
+    # source never verified means the first run is pending or failed without
+    # data ("error" when a failure is recorded, "syncing" when pending). A
+    # fresh failure on one source while the other has data is "partial".
+    # Stale data is "stale".
+    if states == {"ok"}:
+        state = "ok"
+    elif "never" in states:
+        state = "error" if has_error else "syncing"
+    elif "error" in states:
+        state = "partial"
+    elif "stale" in states:
+        state = "stale"
+    else:
+        state = "ok"
+    out["state"] = state
+    out["sources"] = {"jira": out.pop("jira"), "github": out.pop("github")}
+    return out
+
+
+class RefreshCoordinator:
+    """Per-project refresh coordination: no duplicate concurrent runs.
+
+    ``request_refresh`` runs the refresh inline when the project is free and
+    returns the fresh payload. When a run is already in flight it records a
+    pending flag (so references added meanwhile are picked up by the next
+    run) and returns ``None`` without starting a second run.
+    """
+
+    def __init__(self, storage: Storage):
+        self.storage = storage
+        self._locks: dict[int, threading.Lock] = {}
+        self._lock_guard = threading.Lock()
+        self._pending: dict[int, bool] = {}
+
+    def _lock_for(self, release_id: int) -> threading.Lock:
+        with self._lock_guard:
+            lock = self._locks.get(release_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._locks[release_id] = lock
+            return lock
+
+    def request_refresh(self, release_id: int, jira_client, gh_client=None,
+                        force: bool = False):
+        """Return the fresh project payload, or None when a run is in flight.
+
+        With ``force`` (manual refresh) the request still coalesces: it never
+        starts a second run while one is active; the pending flag guarantees
+        the in-flight run's successor picks up any late additions.
+        """
+        lock = self._lock_for(release_id)
+        if not lock.acquire(blocking=False):
+            with self._lock_guard:
+                self._pending[release_id] = True
+            return None
+        try:
+            data = run_refresh(self.storage, jira_client, release_id, gh_client)
+            # A trigger that arrived while this run was in flight (e.g. a
+            # reference added or a manual refresh requested) is honoured with
+            # exactly one follow-up pass, so the addition is processed in
+            # this execution without waiting the next cadence.
+            if self._take_pending(release_id):
+                data = run_refresh(self.storage, jira_client, release_id,
+                                   gh_client)
+            return data
+        finally:
+            lock.release()
+
+    def _take_pending(self, release_id: int) -> bool:
+        with self._lock_guard:
+            pending = bool(self._pending.get(release_id))
+            if pending:
+                self._pending.pop(release_id, None)
+            return pending
+
+    def _had_pending(self, release_id: int) -> bool:
+        with self._lock_guard:
+            return bool(self._pending.get(release_id))
+
+    def mark_pending(self, release_id: int):
+        """Flag a late addition so the next scheduled run picks it up."""
+        with self._lock_guard:
+            self._pending[release_id] = True
+
+    def due_releases(self) -> list[dict]:
+        """Releases that need a refresh: never verified, or outside the
+        freshness window, or pending a late addition."""
+        due = []
+        for rel in self.storage.all_releases():
+            rid = rel["id"]
+            if self._take_pending(rid) or _needs_refresh(self.storage, rid):
+                due.append(rel)
+        return due
+
+
+def _needs_refresh(storage: Storage, release_id: int) -> bool:
+    """True when the open project has no data yet or is outside the
+    freshness window (either source), so opening it should start a
+    background refresh."""
+    for source in _configured_sources():
+        st = storage.source_state(release_id, source)
+        if is_stale(st["last_ok_at"] if st else None):
+            return True
+    return False
+
+
+def _serve_project(storage: Storage, release_id: int) -> dict:
+    """Build the project payload from persisted last-valid per-source state.
+
+    No live source queries: the Jira graph and the PR snapshot are each read
+    from storage as of their own last successful source query.
+    """
+    rel = storage.get_release(release_id)
+    if rel is None:
+        return build_project_data(None, [])
+    graph = storage.load_graph(release_id)
+    if graph is None:
+        return build_project_data(rel, storage.sync_items(release_id),
+                                  None, None,
+                                  sync_states=source_states_view(storage,
+                                                                 release_id))
+    manual = storage.manual_refs(release_id)
+    sc = scope.compute_scope(graph,
+                             roots=[r["key"] for r in rel["references"]],
+                             manual=[m["key"] for m in manual])
+    map_data = scope.build_map(graph, sc, rel["name"])
+    counts = scope.scope_counts(map_data)
+    prog = progress.compute_progress(graph, sc)
+    prs_payload = storage.load_prs(release_id)
+    if prs_payload is None:
+        prs, associations, coverage = {}, {}, {}
+    else:
+        prs = prs_payload.get("prs", {})
+        associations = prs_payload.get("associations", {})
+        coverage = prs_payload.get("coverage", {})
+    map_data = prmod.attach_prs(map_data, prs, associations, coverage)
+    pr_counts = prmod.pr_counts(map_data)
+    return build_project_data(rel, storage.sync_items(release_id),
+                              map_data, counts, pr_counts, prog,
+                              sync_states=source_states_view(storage,
+                                                             release_id))
 
 
 PAGE = """<!doctype html>
@@ -258,6 +562,11 @@ PAGE = """<!doctype html>
     <section aria-labelledby="sync-title">
       <h2 id="sync-title">Mapa del trabajo</h2>
       <p id="sync-state" role="status"></p>
+      <p id="source-freshness" role="status"></p>
+      <div class="sync-actions">
+        <button id="manual-refresh" type="button" class="btn" hidden>Actualizar</button>
+        <button id="retry-sync" type="button" class="btn" hidden>Reintentar consulta</button>
+      </div>
       <p id="scope-counts"></p>
       <section id="progress" aria-labelledby="progress-title" hidden>
         <h3 id="progress-title">Avance (Jira)</h3>
@@ -310,7 +619,8 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
     storage: Storage | None = None
     jira_client: jira.JiraClient | None = None
     gh_client: github.GithubClient | None = None
-    sync_lock = threading.Lock()
+    coordinator: RefreshCoordinator | None = None
+    sync_lock = threading.Lock()  # legacy, kept for compatibility
 
     # --- routing -------------------------------------------------------
     def do_GET(self):
@@ -401,28 +711,17 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         if rel is None:
             self._json(200, build_project_data(None, []))
             return
-        # Serve the last valid graph persisted by the last discovery run.
-        discovery = self.storage.load_graph(rel["id"])
-        if discovery is None:
-            self._json(200, build_project_data(
-                rel, self.storage.sync_items(rel["id"]), None, None))
-            return
-        manual = self.storage.manual_refs(rel["id"])
-        sc = scope.compute_scope(discovery,
-                                 roots=[r["key"] for r in rel["references"]],
-                                 manual=[m["key"] for m in manual])
-        map_data = scope.build_map(discovery, sc, rel["name"])
-        counts = scope.scope_counts(map_data)
-        prog = progress.compute_progress(discovery, sc)
-        gh_client = self.gh_client
-        prs, associations, coverage = discover_prs(
-            self.storage, gh_client, discovery,
-            list(discovery["issues"].keys()))
-        map_data = prmod.attach_prs(map_data, prs, associations, coverage)
-        pr_counts = prmod.pr_counts(map_data)
-        self._json(200, build_project_data(
-            rel, self.storage.sync_items(rel["id"]), map_data, counts,
-            pr_counts, prog))
+        # Serve the last valid state persisted by the last refresh run
+        # (never a live query): Jira graph + PR snapshot, each as of its own
+        # last successful source query.
+        data = _serve_project(self.storage, rel["id"])
+        # Opening a project that has no data yet, or whose data is stale,
+        # starts a background refresh (coalesced; never duplicate).
+        if self.coordinator is not None and _needs_refresh(self.storage,
+                                                           rel["id"]):
+            self.coordinator.request_refresh(
+                rel["id"], self.jira_client, self.gh_client)
+        self._json(200, data)
 
     def _read_form(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
@@ -442,15 +741,22 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             return
         # persist BEFORE discovery: survives restarts even if Jira is down
         release_id = self.storage.create_release(out["value"])
-        self._json(201, refresh_project(self.storage, self.jira_client, release_id))
+        data = self.coordinator.request_refresh(release_id, self.jira_client,
+                                                self.gh_client, force=True)
+        if data is None:
+            data = _serve_project(self.storage, release_id)
+        self._json(201, data)
 
     def _retry(self):
         rel = self.storage.latest_release()
         if rel is None:
             self._json(404, {"error": "no hay release"})
             return
-        with self.sync_lock:
-            data = refresh_project(self.storage, self.jira_client, rel["id"])
+        data = self.coordinator.request_refresh(rel["id"], self.jira_client,
+                                                self.gh_client, force=True)
+        if data is None:
+            # A run is already in flight; serve the last valid state.
+            data = _serve_project(self.storage, rel["id"])
         self._json(200, data)
 
     def _add_reference(self):
@@ -469,8 +775,15 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
             return
         # explicit membership decision, independent of the discovery
         self.storage.add_manual_ref(rel["id"], key, kind)
-        with self.sync_lock:
-            data = refresh_project(self.storage, self.jira_client, rel["id"])
+        data = self.coordinator.request_refresh(rel["id"], self.jira_client,
+                                                self.gh_client)
+        if data is None:
+            # A run is in flight: the addition is recorded (manual ref
+            # persisted) and will be picked up by the follow-up pass of the
+            # current execution or the next scheduled one. Serve the last
+            # valid state meanwhile.
+            self.coordinator.mark_pending(rel["id"])
+            data = _serve_project(self.storage, rel["id"])
         self._json(201, data)
 
     def log_message(self, fmt, *args):
@@ -478,17 +791,79 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         log.info("%s - %s", self.address_string(), fmt % args)
 
 
-def make_server(host: str = "0.0.0.0", port: int = 8080) -> ThreadingHTTPServer:
+class _Scheduler:
+    """Stoppable periodic refresh: every ``cadence`` seconds, refresh every
+    due release (never verified, stale, or pending a late addition).
+
+    The first pass runs at startup (after a short delay so the server is
+    ready); subsequent passes honour the configured cadence. ``stop`` wakes
+    the loop and joins it.
+    """
+
+    def __init__(self, coordinator: RefreshCoordinator, jira_client, gh_client,
+                 interval: float | None = None,
+                 start_delay: float = 0.2):
+        self.coordinator = coordinator
+        self.jira_client = jira_client
+        self.gh_client = gh_client
+        self.interval = interval if interval is not None else cadence_seconds()
+        self.start_delay = start_delay
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        self._stop.wait(self.start_delay)
+        while not self._stop.is_set():
+            self._pass()
+            self._stop.wait(self.interval)
+
+    def _pass(self):
+        for rel in self.coordinator.due_releases():
+            if self._stop.is_set():
+                break
+            # due_releases already consumed any pending flag; coalescing is
+            # still enforced by the coordinator's per-release lock.
+            self.coordinator.request_refresh(rel["id"], self.jira_client,
+                                             self.gh_client)
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+
+def make_server(host: str = "0.0.0.0", port: int = 8080,
+                start_scheduler: bool = True) -> ThreadingHTTPServer:
     prefix = normalize_prefix(os.environ.get("FACTORY_APP_PATH"))
     data_dir = os.environ.get("FA_DATA_DIR") or DEFAULT_DB
     os.makedirs(data_dir, exist_ok=True)
     storage = Storage(os.path.join(data_dir, "feature-atlas.db"))
+    jira_client = jira.JiraClient()
+    gh_client = github.GithubClient()
     FeatureAtlasHandler.prefix = prefix
     FeatureAtlasHandler.storage = storage
-    FeatureAtlasHandler.jira_client = jira.JiraClient()
-    FeatureAtlasHandler.gh_client = github.GithubClient()
+    FeatureAtlasHandler.jira_client = jira_client
+    FeatureAtlasHandler.gh_client = gh_client
+    coordinator = RefreshCoordinator(storage)
+    FeatureAtlasHandler.coordinator = coordinator
     server = ThreadingHTTPServer((host, port), FeatureAtlasHandler)
     server.storage = storage  # exposed for tests/gates
+    server.coordinator = coordinator
+    if start_scheduler:
+        server.scheduler = _Scheduler(coordinator, jira_client, gh_client)
+        server.scheduler.start()
+        _orig_shutdown = server.shutdown
+
+        def _shutdown_and_stop():
+            if getattr(server, "scheduler", None) is not None:
+                server.scheduler.stop()
+            _orig_shutdown()
+
+        server.shutdown = _shutdown_and_stop
     return server
 
 
@@ -503,6 +878,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if getattr(server, "scheduler", None) is not None:
+            server.scheduler.stop()
         server.storage.close()
 
 

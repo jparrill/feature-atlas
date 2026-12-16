@@ -53,6 +53,8 @@ def main() -> int:
         return run_pull_requests()
     if scenario == "progress":
         return run_progress()
+    if scenario == "refresh":
+        return run_refresh()
     raise AssertionError(f"unknown scenario {scenario}")
 
 
@@ -418,6 +420,116 @@ def run_progress() -> int:
         return 0
     finally:
         h.stop()
+
+
+def run_refresh() -> int:
+    """Refresh gate: verify live refresh through the real HTTP API using a
+    controlled mock Jira/GitHub and a controlled clock (no real waiting).
+
+    Compares at least two consecutive observations of the same project:
+    manual refresh picks up a Jira change; a late addition is incorporated;
+    independent GitHub failure preserves PRs while Jira updates; recovery
+    clears the warning and updates the timestamp.
+    """
+    import os
+    import threading
+    import time
+    import unittest.mock as mock
+    from tests.mock_github import MockGithub
+    from tests.mock_jira import MockJira
+    from app import jira as jmod
+    from app import server as _srv
+    from app import github as gmod
+
+    issues = {
+        "OCPSTRAT-4135": {
+            "summary": "Deterministic LB IP, Day 1", "status": "In Progress",
+            "type": "Feature",
+        },
+        "CNTRLPLANE-5197": {"summary": "Dev epic", "status": "In Progress",
+                            "type": "Epic", "parent": "OCPSTRAT-4135"},
+        "CNTRLPLANE-5276": {"summary": "task", "status": "In Progress",
+                            "type": "Task", "parent": "CNTRLPLANE-5197",
+                            "dev_links": [{"repo": "openshift/hypershift",
+                                           "number": 10612}]},
+        "OCPSTRAT-9": {"summary": "Iniciativa de ejemplo", "status": "To Do",
+                       "type": "Feature"},
+    }
+
+    h = AppHarness()
+    h.jira.stop()
+    h.gh = MockGithub()
+    h.jira = MockJira(issues)
+    os.environ["JIRA_BASE_URL"] = h.jira.base_url
+    os.environ["GITHUB_API_URL"] = h.gh.base_url
+    os.environ["GITHUB_REPOS"] = "openshift/hypershift,openshift/release"
+    # Controlled clock so freshness is deterministic.
+    t0 = "2026-12-16T10:00:00+00:00"
+    now_box = {"now": t0}
+    with mock.patch.object(_srv, "_clock", side_effect=lambda: now_box["now"]):
+        jc = jmod.JiraClient(base_url=h.jira.base_url, user="gate-reader",
+                             token="gate-token-do-not-log")
+        gc = gmod.GithubClient(api_url=h.gh.base_url, token="gate-gh-token",
+                               repos=["openshift/hypershift",
+                                      "openshift/release"])
+        h.httpd.jira_client = jc
+        h.httpd.gh_client = gc
+        _srv.FeatureAtlasHandler.jira_client = jc
+        _srv.FeatureAtlasHandler.gh_client = gc
+        try:
+            wait_for(h.url)
+            base = h.base
+
+            def status_of(body, key="OCPSTRAT-4135"):
+                return next(i["status"] for i in body["items"]
+                            if i["key"] == key)
+
+            # Observation 1: create and refresh.
+            code, body = _post(base + "/api/releases",
+                               {"name": "OCP 4.19", "branch_cut": _d(16),
+                                "references": "OCPSTRAT-4135"})
+            assert code == 201, code
+            assert body["sync"]["state"] == "ok"
+            assert status_of(body) == "In Progress"
+            first_pr_total = body["pr_counts"]["pr_total"]
+            assert first_pr_total >= 1
+
+            # Observation 2: Jira changes; manual refresh picks it up.
+            h.jira.issues["OCPSTRAT-4135"]["status"] = "Release Pending"
+            code2, body2 = _post(base + "/api/retry", {})
+            assert code2 == 200
+            assert status_of(body2) == "Release Pending"
+            assert body2["sync"]["state"] == "ok"
+
+            # Observation 3: GitHub fails; PRs preserved, Jira still updates.
+            h.gh.fail = True
+            h.jira.issues["OCPSTRAT-4135"]["status"] = "Closed"
+            code3, body3 = _post(base + "/api/retry", {})
+            assert code3 == 200
+            assert status_of(body3) == "Closed"
+            assert body3["pr_counts"]["pr_total"] >= first_pr_total
+            gh = body3["sync"]["sources"]["github"]
+            assert gh["error"] is not None
+            assert body3["sync"]["state"] != "ok"
+
+            # Observation 4: recovery clears the warning, updates timestamp.
+            h.gh.fail = False
+            now_box["now"] = "2026-12-16T11:00:00+00:00"
+            code4, body4 = _post(base + "/api/retry", {})
+            assert code4 == 200
+            gh4 = body4["sync"]["sources"]["github"]
+            assert gh4["error"] is None
+            assert gh4["last_ok_at"] == "2026-12-16T11:00:00+00:00"
+            assert body4["sync"]["state"] == "ok"
+
+            print("functional OK")
+            return 0
+        finally:
+            try:
+                h.gh.stop()
+            except AttributeError:
+                pass
+            h.stop()
 
 
 if __name__ == "__main__":

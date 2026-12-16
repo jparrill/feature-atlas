@@ -78,6 +78,9 @@ main { max-width: 60rem; margin: 1.5rem auto; padding: 0 1.25rem; }
 
 #sync-state { margin: 0.25rem 0 0.75rem; }
 #sync-state.error { color: var(--error); font-weight: 600; }
+#source-freshness { color: var(--muted); font-size: 0.85rem; margin: 0 0 0.25rem; }
+#source-freshness.stale { color: var(--error); }
+.sync-actions { margin: 0 0 0.5rem; display: flex; gap: 0.5rem; }
 
 .initiatives { list-style: none; padding: 0; margin: 0 0 1rem; }
 .initiatives li {

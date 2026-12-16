@@ -156,6 +156,12 @@ class TestPrDiscovery(GithubHttpTestBase):
                  if c["key"] == "CNTRLPLANE-5276"][0]
         pr5200 = self.find_pr(s5200, "openshift/hypershift", 10612)
         pr5276 = self.find_pr(s5276, "openshift/hypershift", 10612)
+        self.assertEqual(pr5200["author"], "dev1")
+        self.assertEqual(pr5200["review"]["latest"], {"reviewer": "COMMENTED"})
+        self.assertEqual(pr5200["keys"], ["CNTRLPLANE-5200", "CNTRLPLANE-5276"])
+        self.assertEqual(epic["pr_total"], len({(p["repo"], p["number"])
+                                                for child in epic["children"] for p in child["prs"]}))
+        self.assertEqual(init["progress"]["total"], 4)
         # Textual provenance from the title.
         self.assertIn("text", pr5200["provenance"])
         # Explicit dev-link provenance.

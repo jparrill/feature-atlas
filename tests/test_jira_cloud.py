@@ -8,6 +8,19 @@ from app.jira import JiraClient, JiraError
 
 
 class JiraCloudTests(unittest.TestCase):
+    def test_browser_link_assignee_and_inward_label(self):
+        client = JiraClient("https://redhat.atlassian.net")
+        with mock.patch.object(client, "_get", return_value={
+            "self": "https://redhat.atlassian.net/rest/api/2/issue/123",
+            "fields": {"assignee": {"displayName": "Alex"},
+                       "issuelinks": [{"inwardIssue": {"key": "EXT-1"},
+                                       "type": {"name": "Blocks", "inward": "is blocked by"}}]}
+        }):
+            issue = client.fetch_full("DEV-42")
+        self.assertEqual(issue["url"], "https://redhat.atlassian.net/browse/DEV-42")
+        self.assertEqual(issue["assignee"], "Alex")
+        self.assertEqual(issue["links"][0]["name"], "is blocked by")
+
     def test_only_a_rejected_identity_check_reports_an_account_error(self):
         client = JiraClient("https://redhat.atlassian.net", user="reader@example.test", token="fixture")
         with mock.patch.object(client, "_get", side_effect=[

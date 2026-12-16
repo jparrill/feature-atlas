@@ -157,6 +157,27 @@ def _indicator(completed: int, total: int) -> dict:
             "state": IND_OK}
 
 
+def annotate_branches(map_data: Mapping, discovery: Mapping) -> None:
+    """Roll up formal descendants only. A shared leaf or PR counts once per branch."""
+    leaves = set(leaf_keys(discovery))
+    done = {k for k in leaves if classify(discovery["issues"][k])["completed"]}
+
+    def visit(node):
+        tasks = {node["key"]} & leaves
+        prs = {(p["repo"], p["number"]) for p in node.get("prs", [])}
+        for child in node["children"]:
+            child_tasks, child_prs = visit(child)
+            tasks.update(child_tasks)
+            prs.update(child_prs)
+        node["progress"] = _indicator(len(tasks & done), len(tasks))
+        node["pr_total"] = len(prs)
+        node["completed"] = classify(node)["completed"]
+        return tasks, prs
+
+    for root in map_data["initiatives"]:
+        visit(root)
+
+
 def compute_progress(discovery: Mapping, scope: Mapping | None = None) -> dict:
     """Compute the progress indicators over a discovery.
 
@@ -197,7 +218,7 @@ def compute_progress(discovery: Mapping, scope: Mapping | None = None) -> dict:
 
     # Per-issue classification over the population.
     classified: dict[str, dict] = {}
-    for key in population:
+    for key in sorted(population):
         issue = issues.get(key)
         if issue is None:
             continue

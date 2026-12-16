@@ -65,7 +65,7 @@ class JiraClient:
             "key": data.get("key", key),
             "title": fields.get("summary") or "",
             "status": status,
-            "url": data.get("self") or f"{self.base_url}/browse/{key}",
+            "url": f"{self.base_url}/browse/{key}",
         }
 
     def fetch_full(self, key: str) -> dict:
@@ -95,7 +95,9 @@ class JiraClient:
                 raise JiraError("Enlace Jira incompleto")
             links.append({
                 "key": other.get("key"),
-                "name": (ln.get("type") or {}).get("name"),
+                "name": (ln.get("type") or {}).get(
+                    "outward" if ln.get("outwardIssue") else "inward"
+                ) or (ln.get("type") or {}).get("name"),
                 "outgoing": bool(ln.get("outwardIssue")),
             })
         # Target release field (customfield_10855 "Target Version", array).
@@ -121,7 +123,8 @@ class JiraClient:
             "title": fields.get("summary") or "",
             "status": status,
             "type": issue_type,
-            "url": data.get("self") or f"{self.base_url}/browse/{key}",
+            "url": f"{self.base_url}/browse/{key}",
+            "assignee": (fields.get("assignee") or {}).get("displayName"),
             "parent": parent,
             "links": links,
             "links_read": isinstance(fields.get("issuelinks"), list),

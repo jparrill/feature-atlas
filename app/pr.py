@@ -159,6 +159,9 @@ def pr_node(pr: Mapping, associations: list[dict]) -> dict:
         "title": pr.get("title"),
         "base_ref": pr.get("base_ref"),
         "head_ref": pr.get("head_ref"),
+        "author": pr.get("user"),
+        "assignees": pr.get("assignees") or [],
+        "requested_reviewers": pr.get("requested_reviewers") or [],
         "state": pr.get("state"),
         "merged": pr.get("merged"),
         "draft": pr.get("draft"),
@@ -202,6 +205,10 @@ def attach_prs(map_data: Mapping, prs: Mapping,
     prs = prs or {}
     associations = associations or {}
     coverage = coverage or {}
+    shared = {}
+    for key, links in associations.items():
+        for link in links:
+            shared.setdefault((link["repo"], link["number"]), set()).add(key)
 
     def clone(node: Mapping) -> dict:
         out = dict(node)
@@ -210,6 +217,8 @@ def attach_prs(map_data: Mapping, prs: Mapping,
         assoc = associations.get(node["key"], [])
         out["prs"] = [pr_node(prs[f"{a['repo']}#{a['number']}"], [a])
                       for a in assoc if f"{a['repo']}#{a['number']}" in prs]
+        for pr in out["prs"]:
+            pr["keys"] = sorted(shared[pr["repo"], pr["number"]])
         cov = coverage.get(node["key"])
         # State: verified if any PR association, else absent/unverifiable.
         if cov is None:

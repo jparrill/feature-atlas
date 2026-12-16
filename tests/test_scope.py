@@ -9,7 +9,7 @@ same rules, and inverse/repeated references are checked.
 
 import unittest
 
-from app import scope
+from app import progress, scope
 
 
 def _issue(key, title, status, type_, parent=None, links=(),
@@ -98,6 +98,22 @@ def discover_scenario(manual=()):
 
 
 class TestDiscovery(unittest.TestCase):
+    def test_link_before_hierarchy_shared_branch_and_cycle(self):
+        children = {"A": ["B", "C"], "B": ["D"], "C": ["D"], "D": ["T", "A"]}
+        links = {"A": [{"name": "relates to", "key": "D"}],
+                 "D": [{"name": "is documented by", "key": "DOC"}]}
+        disc = scope.discover(lambda k: _issue(k, k, "Closed", "Story" if k == "T" else "Epic",
+                                               links=links.get(k, [])),
+                              lambda k: children.get(k, []), ["A"])
+        result = scope.build_map(disc, scope.compute_scope(disc, ["A"]), "1")
+        progress.annotate_branches(result, disc)
+        root = result["initiatives"][0]
+        self.assertEqual(root["progress"]["completed"], 1)
+        for branch in root["children"]:
+            shared = branch["children"][0]
+            self.assertEqual([c["key"] for c in shared["children"]], ["T"])
+            self.assertEqual(shared["related"][0]["key"], "DOC")
+
     def test_discovers_hierarchy_without_individual_refs(self):
         disc, sc, _ = discover_scenario()
         scope_set = {k for k, v in sc.items() if v["in_scope"]}

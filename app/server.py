@@ -281,14 +281,19 @@ def _assemble_project(rel: dict, storage: Storage, release_id: int) -> dict:
     computed from them.
     """
     manual = storage.manual_refs(release_id)
+    graph = storage.load_graph(release_id)
+    # Old snapshots used Jira's REST self link, not its browser URL.
+    for key, issue in graph["issues"].items():
+        url = issue.get("url") or ""
+        if "/rest/api/" in url:
+            issue["url"] = url.split("/rest/api/")[0] + "/browse/" + key
     sc = scope.compute_scope(
-        storage.load_graph(release_id),
+        graph,
         roots=[r["key"] for r in rel["references"]],
         manual=[m["key"] for m in manual])
-    map_data = scope.build_map(storage.load_graph(release_id), sc,
-                               rel["name"])
+    map_data = scope.build_map(graph, sc, rel["name"])
     counts = scope.scope_counts(map_data)
-    prog = progress.compute_progress(storage.load_graph(release_id), sc)
+    prog = progress.compute_progress(graph, sc)
     prs_payload = storage.load_prs(release_id)
     if prs_payload is None:
         prs, associations, coverage = {}, {}, {}
@@ -301,7 +306,7 @@ def _assemble_project(rel: dict, storage: Storage, release_id: int) -> dict:
         coverage = {key: {"complete": False} for key in sc}
     map_data = prmod.attach_prs(map_data, prs, associations, coverage)
     pr_counts = prmod.pr_counts(map_data)
-    graph = storage.load_graph(release_id)
+    progress.annotate_branches(map_data, graph)
     delivery_data = delivery.compute_delivery(
         graph, associations, prs, coverage,
         _release_tag(rel), _correspondence(), sc)
@@ -363,10 +368,10 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
                 (old.get("dev_links") and not issue["dev_read"])):
             discovery["complete"] = False
     if not discovery["complete"]:
-        # Commit a replacement only after complete traversal. Keep verified
-        # initial data visible if no previous snapshot exists.
-        if verified and previous is None:
-            storage.save_graph(release_id, discovery)
+        if verified:
+            storage.save_graph(release_id, scope.merge_partial(previous, discovery)
+                               if previous else discovery)
+            storage.save_sync_items(release_id, verified)
         reason = next((i["error"] for i in items if i.get("error")),
                       "Cobertura Jira incompleta")
         if check_access:
@@ -402,6 +407,22 @@ def run_refresh(storage: Storage, jira_client: jira.JiraClient | None,
         # snapshot is preserved with its original timestamp.
         any_complete = any(c.get("complete") for c in coverage.values())
         if not any_complete and coverage:
+            if prs:
+                cached = storage.load_prs(release_id) or {}
+                for ident, old in cached.get("prs", {}).items():
+                    if ident not in prs or not prs[ident].get("head_sha"):
+                        prs[ident] = old
+                for key, links in cached.get("associations", {}).items():
+                    current = associations.setdefault(key, [])
+                    known = {(a["repo"], a["number"]): a for a in current}
+                    for link in links:
+                        match = known.get((link["repo"], link["number"]))
+                        if match:
+                            match["provenance"] = sorted(set(match["provenance"] + link["provenance"]))
+                        else:
+                            current.append(link)
+                storage.save_prs(release_id, {"prs": prs, "associations": associations,
+                                              "coverage": coverage})
             storage.save_source_state(release_id, GITHUB_SOURCE,
                                       error="GitHub no verificable", complete=False)
             log.warning("GitHub refresh failed for release %s", release_id)

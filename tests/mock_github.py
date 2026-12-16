@@ -201,6 +201,9 @@ class MockGithub:
                 if segs and segs[0] == "repos" and len(segs) >= 4:
                     repo = segs[1] + "/" + segs[2]
                     rest = segs[3:]
+                    if len(rest) == 3 and rest[0] == "pulls" and rest[2] == "reviews":
+                        self._send_json(200, [{"user": {"login": "reviewer"}, "state": "COMMENTED"}])
+                        return
                     # /repos/{repo}/pulls/{number}
                     if len(rest) == 2 and rest[0] == "pulls" and rest[1].isdigit():
                         number = int(rest[1])

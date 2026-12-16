@@ -268,6 +268,17 @@ class TestLateAddition(RefreshHttpBase):
 
 
 class TestIndependentFailures(RefreshHttpBase):
+    def test_unreadable_root_does_not_freeze_other_branches(self):
+        self.create(name="OCP 4.19", branch_cut="2026-12-31",
+                    references="OCPSTRAT-4135\nOCPSTRAT-88888")
+        self.jira.issues["DEV-42"] = {"summary": "New story", "type": "Story",
+                                     "status": "Closed", "parent": "OCPSTRAT-4135"}
+        _, after = post_form(self.base + "/api/retry", {})
+        self.assertTrue(after["sync"]["sources"]["jira"]["error"])
+        root = next(r for r in after["map"]["initiatives"] if r["key"] == "OCPSTRAT-4135")
+        self.assertIn("DEV-42", [c["key"] for c in root["children"]])
+        self.assertEqual(root["progress"]["completed"], 1)
+
     def test_github_down_keeps_prs_jira_updates(self):
         code, body = self.create(name="OCP 4.19", branch_cut="2026-12-31",
                                  references="OCPSTRAT-4135")

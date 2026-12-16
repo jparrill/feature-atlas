@@ -145,6 +145,9 @@ class GithubClient:
             "closed_at": data.get("closed_at"),
             "merged_at": data.get("merged_at"),
             "user": (data.get("user") or {}).get("login"),
+            "assignees": [u["login"] for u in data.get("assignees") or [] if u.get("login")],
+            "requested_reviewers": [u["login"] for u in data.get("requested_reviewers") or []
+                                    if u.get("login")],
             "additions": data.get("additions"),
             "deletions": data.get("deletions"),
             "changed_files": data.get("changed_files"),
@@ -177,7 +180,7 @@ class GithubClient:
             out.extend(_sanitize(i, repo) for i in items)
         return out, complete
 
-    def checks(self, repo: str, number: int) -> dict | None:
+    def checks(self, repo: str, number: int, pr=None) -> dict | None:
         """Check-runs aggregate for a PR head commit; None when not queried.
 
         A failed or unauthorized query returns None (not available), never an
@@ -187,8 +190,7 @@ class GithubClient:
             raise GithubError("GitHub no está configurado (GITHUB_API_URL ausente)")
         if not is_authorized(repo, self.repos):
             raise GithubError(f"Repositorio no autorizado: {repo}")
-        # Need the head SHA: fetch the PR first.
-        pr = self.fetch_pr(repo, number)
+        pr = pr or self.fetch_pr(repo, number)
         if pr is None or not pr.get("head_sha"):
             return None
         url = (f"{self.api_url}/repos/{repo}/commits/"
@@ -202,29 +204,35 @@ class GithubClient:
         return _checks_summary({
             "total_count": data.get("total_count", 0),
             "completed_count": sum(1 for r in data.get("check_runs", [])
-                                   if (r.get("status") or "") != "queued"),
+                                   if r.get("status") == "completed"),
             "success": sum(1 for r in data.get("check_runs", [])
                            if (r.get("conclusion") or "") == "success"),
             "failure": sum(1 for r in data.get("check_runs", [])
                            if (r.get("conclusion") or "") in
                            ("failure", "timed_out", "action_required")),
             "pending": sum(1 for r in data.get("check_runs", [])
-                           if (r.get("status") or "") == "queued"
-                           or (r.get("conclusion") or "") in
-                           ("neutral", "skipped", "stale")),
+                           if r.get("status") != "completed"),
         })
 
-    def reviews(self, repo: str, number: int) -> dict | None:
-        """Latest review state for a PR; None when not available."""
+    def reviews(self, repo: str, number: int, pr=None) -> dict | None:
+        """Report individual reviews without inferring an overall approval."""
         if not self.api_url:
             raise GithubError("GitHub no está configurado (GITHUB_API_URL ausente)")
         if not is_authorized(repo, self.repos):
             raise GithubError(f"Repositorio no autorizado: {repo}")
-        pr = self.fetch_pr(repo, number)
+        pr = pr or self.fetch_pr(repo, number)
         if pr is None:
             return None
-        return _review_state({"review_decision": pr.get("review_decision"),
-                              "review_comments": pr.get("review_comments")})
+        review = _review_state(pr)
+        try:
+            rows = self._request(f"{self.api_url}/repos/{repo}/pulls/{number}/reviews?per_page=100")
+        except GithubError:
+            return None
+        if not isinstance(rows, list) or len(rows) >= 100:
+            return None
+        review["latest"] = {r["user"]["login"]: r["state"] for r in rows
+                            if (r.get("user") or {}).get("login") and r.get("state")}
+        return review
 
     def full(self, repo: str, number: int) -> dict:
         """Fetch a PR plus its available review/CI/conflict signals.
@@ -234,8 +242,8 @@ class GithubClient:
         pr = self.fetch_pr(repo, number)
         if pr is None:
             return {}
-        pr["checks"] = self.checks(repo, number)
-        pr["review"] = self.reviews(repo, number)
+        pr["checks"] = self.checks(repo, number, pr)
+        pr["review"] = self.reviews(repo, number, pr)
         pr["conflict"] = _conflict(pr.get("mergeable"),
                                    pr.get("mergeable_state"))
         return pr

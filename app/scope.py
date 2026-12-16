@@ -53,6 +53,7 @@ def link_category(name: str | None) -> str:
     Only a directed ``blocks`` relation is ever presented as a blocker; a
     generic or inverse link is a related link.
     """
+    name = (name or "").lower()
     if name in (DOC_OUT, DOC_IN):
         return "doc"
     if name in (BLOCKS_OUT, BLOCKS_IN):
@@ -131,6 +132,7 @@ def _issue_payload(client: Callable[[str], Mapping], key: str) -> dict:
     return {
         "key": data.get("key", key),
         "title": data.get("title"),
+        "assignee": data.get("assignee"),
         "status": data.get("status"),
         "type": data.get("type"),
         "url": data.get("url"),
@@ -176,52 +178,62 @@ def discover(client: Callable[[str], Mapping],
         edge_seen.add(marker)
         edges.append({"from": a, "to": b, "kind": kind, "outgoing": outgoing})
 
-    # Queue entries carry the relation by which the key was reached, so the
-    # traversal only follows formal hierarchy from scope-relevant issues: a
-    # documentation epic that happens to carry a parent field must not be
-    # expanded as part of the hierarchy (see OSDOCS-24798 in the reference
-    # scenario), and a shared release never incorporates a ticket.
-    queue: list[tuple[str, str]] = []
-
-    def enqueue(key: str, via: str):
-        k = (key or "").strip()
-        if k and k not in issues:
-            queue.append((k, via))
-
-    for raw in list(roots) + list(manual):
-        enqueue(raw, "root")
-
+    # Finish the hierarchy before spending the remaining budget on direct
+    # links. A related issue can also be a descendant of a later root.
+    queue = dict.fromkeys(k.strip() for k in [*roots, *manual] if k and k.strip())
+    related = {}
     complete = True
-    while queue and len(issues) < max_nodes:
-        key, via = queue.pop(0)
-        if key in issues:
-            continue
+    while queue:
+        key = next(iter(queue))
+        del queue[key]
+        if len(issues) >= max_nodes:
+            complete = False
+            break
         issue = _issue_payload(client, key)
-        issues[issue["key"]] = issue
-        # Formal hierarchy: expand only from scope-relevant issues (roots,
-        # manual additions and hierarchy children). A documentation epic
-        # reached via a "documents" link may carry a parent field in Jira
-        # without belonging to our hierarchy (OSDOCS-24798 in the reference
-        # scenario), so it is fetched for display but never expanded.
-        if via in ("root", "manual", "child"):
-            try:
-                kids = list_children(issue["key"])
-            except Exception:  # noqa: BLE001 - partial coverage, not a crash
-                complete = False
-                kids = []
-            for child in kids:
-                add_edge(issue["key"], child, "child", True)
-                enqueue(child, "child")
+        issues[key] = issue
+        try:
+            kids = list_children(key)
+        except Exception:  # noqa: BLE001 - partial coverage, not a crash
+            complete = False
+            kids = []
+        for child in kids:
+            add_edge(key, child, "child", True)
+            if child and child not in issues:
+                queue[child] = None
         for ln in issue["links"]:
             kind = link_category(ln["name"])
-            add_edge(issue["key"], ln["key"], kind, ln["outgoing"])
-            # Explicit links are recorded and fetched (for display); they
-            # never add scope, so they are never expanded as hierarchy roots.
-            enqueue(ln["key"], "related")
+            add_edge(key, ln["key"], kind, ln["outgoing"])
+            if ln["key"]:
+                related[ln["key"]] = None
+    for key in related:
+        if key in issues:
+            continue
+        if len(issues) >= max_nodes:
+            complete = False
+            break
+        issues[key] = _issue_payload(client, key)
 
     return {"issues": issues, "edges": edges,
             "complete": complete and not queue and
-            not any(i.get("error") for i in issues.values())}
+             not any(i.get("error") for i in issues.values())}
+
+
+def merge_partial(previous: Mapping, current: Mapping) -> dict:
+    """Keep earlier evidence until a complete pass can confirm removals."""
+    issues = dict(previous["issues"])
+    for key, issue in current["issues"].items():
+        old = issues.get(key)
+        if old and not old.get("error"):
+            if issue.get("error"):
+                continue
+            issue = dict(issue)
+            for field in ("links", "dev_links"):
+                issue[field] = issue[field] + [link for link in old.get(field, [])
+                                               if link not in issue[field]]
+        issues[key] = issue
+    edges = {(e["from"], e["to"], e["kind"], e["outgoing"]): e
+             for graph in (previous, current) for e in graph["edges"]}
+    return {"issues": issues, "edges": list(edges.values()), "complete": False}
 
 
 def compute_scope(discovery: Mapping,
@@ -342,13 +354,14 @@ def build_map(discovery: Mapping, scope: Mapping, project_release: str) -> dict:
                 related.setdefault(e["to"], []).append(
                     {"key": e["from"], "kind": e["kind"]})
 
-    def node(key: str, with_children: bool = True, seen=None) -> dict:
+    def node(key: str, with_children: bool = True, seen=frozenset()) -> dict:
         i = issues.get(key, {})
         complete, values = extract_targets(i)
         targets = assess_targets(complete, values, project_release)
         out = {
             "key": key,
             "title": i.get("title"),
+            "assignee": i.get("assignee"),
             "status": i.get("status"),
             "type": i.get("type"),
             "error": i.get("error"),
@@ -359,18 +372,12 @@ def build_map(discovery: Mapping, scope: Mapping, project_release: str) -> dict:
             "manual": key in manual,
         }
         if with_children:
-            if seen is None:
-                seen = set()
-            # Cycle-safe: a node already on the current path is not expanded
-            # again (shared relations and cycles must not cause infinite
-            # expansion or duplicate computation).
-            if key in seen:
-                out["children"] = []
-                return out
-            seen.add(key)
-            out["children"] = [node(c, True, seen)
+            path = seen | {key}
+            out["children"] = [node(c, True, path)
                                for c in children.get(key, [])
-                               if c in in_scope and c != key]
+                               if c in in_scope and c not in path]
+            links = dict.fromkeys((r["key"], r["kind"]) for r in related.get(key, []))
+            out["related"] = [dict(node(k, False), kind=kind) for k, kind in links]
         return out
 
     # A manual addition that is also a hierarchy descendant is not a new
@@ -386,19 +393,7 @@ def build_map(discovery: Mapping, scope: Mapping, project_release: str) -> dict:
         if m not in descendant_keys:
             initiative_keys.add(m)
 
-    initiatives = []
-    for r in sorted(initiative_keys):
-        item = node(r)
-        rel = []
-        for rel_e in related.get(r, []):
-            k = rel_e["key"]
-            n = node(k, with_children=False)
-            n["kind"] = rel_e["kind"]
-            rel.append(n)
-        item["related"] = rel
-        initiatives.append(item)
-
-    return {"initiatives": initiatives}
+    return {"initiatives": [node(r) for r in sorted(initiative_keys)]}
 
 
 def scope_counts(map_data: Mapping) -> dict:

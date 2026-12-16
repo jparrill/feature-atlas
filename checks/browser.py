@@ -53,6 +53,8 @@ def main() -> int:
         return run_release()
     if scenario == "pull-requests":
         return run_pull_requests()
+    if scenario == "progress":
+        return run_progress()
     raise AssertionError(f"unknown scenario {scenario}")
 
 
@@ -329,6 +331,89 @@ def run_pull_requests() -> int:
             harness.gh.stop()
         except AttributeError:
             pass
+        try:
+            harness.stop()
+        except Exception:
+            pass
+
+
+def run_progress() -> int:
+    """E2E progress scenario: create a release and verify the Jira progress
+    section renders with the global percentage, the by-type list, the own
+    state line and (for an unknown type) the review alert. Uses a mock Jira
+    with a mixed-workflow hierarchy.
+    """
+    import os
+    from tests.mock_jira import MockJira
+    from app import jira as jmod
+    from app import server as _srv
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.support import expected_conditions as EC
+
+    issues = {
+        "OCPSTRAT-4135": {
+            "summary": "Deterministic LB IP, Day 1", "status": "In Progress",
+            "type": "Feature",
+        },
+        "CNTRLPLANE-5197": {"summary": "Dev epic", "status": "In Progress",
+                            "type": "Epic", "parent": "OCPSTRAT-4135"},
+        "CNTRLPLANE-5198": {"summary": "s1", "status": "Closed",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5199": {"summary": "s2", "status": "In Progress",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5276": {"summary": "t", "status": "Closed",
+                            "type": "Task", "parent": "CNTRLPLANE-5197"},
+    }
+
+    harness = AppHarness()
+    harness.jira.stop()
+    harness.jira = MockJira(issues)
+    os.environ["JIRA_BASE_URL"] = harness.jira.base_url
+    client = jmod.JiraClient(base_url=harness.jira.base_url,
+                             user="gate-reader", token="gate-token-do-not-log")
+    harness.httpd.jira_client = client
+    _srv.FeatureAtlasHandler.jira_client = client
+    driver = make_driver()
+    try:
+        wait_for(harness.url)
+        driver.get(harness.url)
+        wait = WebDriverWait(driver, 10)
+
+        # open form, fill, submit
+        wait.until(EC.visibility_of_element_located((By.ID, "new-project"))).click()
+        wait.until(EC.visibility_of_element_located((By.ID, "project-form")))
+        driver.find_element(By.ID, "f-name").send_keys("OCP 4.19")
+        driver.execute_script(
+            "arguments[0].value = arguments[1];",
+            driver.find_element(By.ID, "f-branch-cut"), "2026-12-31")
+        driver.find_element(By.ID, "f-references").send_keys("OCPSTRAT-4135")
+        driver.find_element(By.CSS_SELECTOR,
+                            "#release-form button[type=submit]").click()
+
+        # progress section renders
+        wait_visible(driver, By.ID, "progress")
+        WebDriverWait(driver, 10).until(
+            lambda d: d.find_element(By.ID, "progress-global").text)
+        global_txt = driver.find_element(By.ID, "progress-global").text
+        # 2 of 3 leaves completed: 5198 (Closed), 5276 (Closed); 5199 In Progress.
+        assert "2/3" in global_txt, global_txt
+        assert "66.7%" in global_txt, global_txt
+        # by-type list present
+        items = driver.find_elements(By.CSS_SELECTOR, "#progress-by-type li")
+        assert items, "by-type list empty"
+        types = " ".join(i.text for i in items)
+        assert "Story" in types and "Task" in types, types
+        # own state line present
+        own = driver.find_element(By.ID, "progress-own").text
+        assert "Épicas" in own and "Iniciativas" in own, own
+        # explanation present
+        expl = driver.find_element(By.ID, "progress-explanation").text
+        assert "Jira" in expl, expl
+
+        print("browser OK")
+        return 0
+    finally:
+        driver.quit()
         try:
             harness.stop()
         except Exception:

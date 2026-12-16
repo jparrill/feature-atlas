@@ -213,3 +213,59 @@ La búsqueda de GitHub se limita a los **repositorios autorizados** configurados
 para el servicio. Los PRs de repositorios no autorizados no se consultan ni se
 muestran. Esta limitación es visible: si la cobertura de la búsqueda es
 parcial, el estado resultante es «no verificable», no «ausencia confirmada».
+
+## Avance Jira
+
+El portal calcula un indicador de **avance** que depende exclusivamente del
+estado de Jira: los PRs, las revisiones, CI y los bloqueos **no** modifican el
+porcentaje (spec §6.1). Cada indicador muestra **completados**, **total** y
+**porcentaje**, con una explicación del conjunto computado.
+
+### Reglas de finalización por tipo de trabajo
+
+Los estados que representan finalización dependen del tipo de trabajo. No se
+asumen equivalencias entre workflows diferentes:
+
+| Tipo | Estados considerados completados |
+|---|---|
+| User Story / Task (historia / tarea) | `Closed` |
+| Epic (épica) | `Dev Complete`, `Testing`, `Release Pending`, `Closed` |
+| OCPSTRAT (Feature / iniciativa) | `Release Pending`, `Closed` |
+| OCPBUGS (Bug) | `Done`, `Verified` |
+
+En particular, **`Done` y `Verified` no completan una historia ni una
+tarea**: solo `Closed` las completa.
+
+### El denominador del porcentaje global (supuesto provisional)
+
+Como supuesto provisional, sujeto a revisión humana, el porcentaje global se
+calcula sobre un conjunto de **tareas hoja** (Story/Task sin hijos de
+jerarquía): una identidad por tarea hoja, contada una sola vez aunque se
+alcance por varias rutas. La finalización propia de **épicas** e
+**iniciativas** se muestra **separada y distinguible** del avance de sus
+descendientes: nunca entra en el porcentaje global.
+
+### Trabajo sin clasificar y trabajo cancelado
+
+- Un **tipo de trabajo desconocido** (fuera de la tabla) o un **estado
+  desconocido** quedan **señalados para revisión** y **no** se clasifican
+  silenciosamente como completados. La sección de avance muestra la línea
+  «Pendiente de revisión» con las claves y la razón de cada una.
+- La **exclusión de trabajo cancelado o descartado** solo se aplicará cuando
+  exista una regla identificable y aprobada. Mientras no la haya, ese trabajo
+  permanece explícitamente pendiente de clasificación.
+- Los **tipos adicionales sin regla** permanecen pendientes de clasificación.
+
+### Sin tareas computables
+
+Cuando no hay tareas computables (no hay tareas hoja en el conjunto), el
+indicador global muestra el estado **«Sin tareas computables»** conforme al
+supuesto provisional, **sin inventar un porcentaje**.
+
+### Limitaciones
+
+- El porcentaje es una aproximación interpretativa del avance, no una medida
+  de entrega: la entrega es una condición distinta (spec §6.2).
+- El denominador global (tareas hoja) es un supuesto provisional: la revisión
+  humana puede cambiarlo.
+- Los datos ajenos a Jira (PRs, GitHub) no intervienen en el cálculo.

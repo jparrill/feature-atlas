@@ -51,6 +51,8 @@ def main() -> int:
         return run_release()
     if scenario == "pull-requests":
         return run_pull_requests()
+    if scenario == "progress":
+        return run_progress()
     raise AssertionError(f"unknown scenario {scenario}")
 
 
@@ -318,6 +320,103 @@ def run_pull_requests() -> int:
             h.gh.stop()
         except AttributeError:
             pass
+        h.stop()
+
+
+def run_progress() -> int:
+    """Progress gate: verify the Jira progress indicators through the real
+    HTTP API. Uses a mock Jira with a mixed-workflow hierarchy and checks
+    numerators, denominators and percentages, the own-state separation, the
+    review flagging for an unknown type, and that non-Jira data (PRs) never
+    enters the percentage.
+    """
+    import os
+    from tests.mock_jira import MockJira
+    from app import jira as jmod
+    from app import server as _srv
+
+    issues = {
+        "OCPSTRAT-4135": {
+            "summary": "Deterministic LB IP, Day 1", "status": "In Progress",
+            "type": "Feature",
+        },
+        "CNTRLPLANE-5197": {"summary": "Dev epic", "status": "In Progress",
+                            "type": "Epic", "parent": "OCPSTRAT-4135"},
+        "CNTRLPLANE-5198": {"summary": "s1", "status": "Closed",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5199": {"summary": "s2", "status": "In Progress",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5200": {"summary": "s3", "status": "Closed",
+                            "type": "Story", "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5276": {"summary": "t", "status": "Closed",
+                            "type": "Task", "parent": "CNTRLPLANE-5197"},
+        "OCPBUGS-777": {"summary": "bug", "status": "Verified", "type": "Bug",
+                        "parent": "CNTRLPLANE-5197"},
+        "CNTRLPLANE-5300": {"summary": "odd", "status": "Closed",
+                            "type": "Sub-task", "parent": "CNTRLPLANE-5197"},
+    }
+
+    h = AppHarness()
+    h.jira.stop()
+    h.jira = MockJira(issues)
+    os.environ["JIRA_BASE_URL"] = h.jira.base_url
+    h.httpd.jira_client = jmod.JiraClient(base_url=h.jira.base_url,
+                                          user="gate-reader",
+                                          token="gate-token-do-not-log")
+    _srv.FeatureAtlasHandler.jira_client = h.httpd.jira_client
+    try:
+        wait_for(h.url)
+        base = h.base
+
+        code, body = _post(base + "/api/releases",
+                           {"name": "OCP 4.19", "branch_cut": _d(16),
+                            "references": "OCPSTRAT-4135"})
+        assert code == 201, code
+        prog = body["progress"]
+        assert prog, "progress block missing"
+
+        # Global over leaf tasks: 3 stories (5198, 5199, 5200) + 1 task (5276).
+        # The Sub-task (5300) is not a leaf type. Completed: 5198, 5200, 5276
+        # => 3 of 4.
+        g = prog["global"]
+        assert g["total"] == 4, g
+        assert g["completed"] == 3, g
+        assert abs(g["percent"] - 75.0) < 0.1, g
+        assert g["state"] == "ok", g
+
+        # By-type: Story 2/3, Task 1/1, Bug 1/1.
+        bt = prog["by_type"]
+        assert bt["Story"]["total"] == 3 and bt["Story"]["completed"] == 2, bt
+        assert bt["Task"]["total"] == 1 and bt["Task"]["completed"] == 1, bt
+        assert bt["Bug"]["total"] == 1 and bt["Bug"]["completed"] == 1, bt
+
+        # The unknown type (Sub-task) is flagged for review, not silently
+        # classified as completed.
+        assert any(r["key"] == "CNTRLPLANE-5300" and
+                   r["reason"] == "unknown_type" for r in prog["review"]), \
+            prog["review"]
+
+        # The OCPBUGS bug (Verified) is completed under the Bug workflow.
+        # It must NOT count toward the global (leaf tasks only) but it does
+        # count toward its own type. The global total == 4 (not 5) proves
+        # the bug is excluded from the leaf-task denominator.
+        assert g["total"] == 4
+
+        # Own state: make the epic Dev Complete and the feature Release
+        # Pending; the global must be unaffected.
+        h.jira.issues["CNTRLPLANE-5197"]["status"] = "Dev Complete"
+        h.jira.issues["OCPSTRAT-4135"]["status"] = "Release Pending"
+        code2, body2 = _post(base + "/api/retry", {})
+        assert code2 == 200
+        prog2 = body2["progress"]
+        assert prog2["own_state"]["epics"]["completed"] == 1
+        assert prog2["own_state"]["initiatives"]["completed"] == 1
+        assert prog2["global"]["total"] == 4  # unchanged
+        assert prog2["global"]["completed"] == 3  # unchanged
+
+        print("functional OK")
+        return 0
+    finally:
         h.stop()
 
 

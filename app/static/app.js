@@ -51,6 +51,72 @@
     unknown: "objetivo no verificable"
   };
 
+  var IND_STATE_LABELS = {
+    ok: "calculable",
+    no_tasks: "Sin tareas computables"
+  };
+
+  function percentLabel(p) {
+    if (p === null || p === undefined) return "—";
+    return p + "%";
+  }
+
+  function indicatorText(label, ind) {
+    if (!ind) return "";
+    if (ind.state === "no_tasks") {
+      return label + ": " + IND_STATE_LABELS.no_tasks;
+    }
+    return label + ": " + ind.completed + "/" + ind.total +
+      " (" + percentLabel(ind.percent) + ")";
+  }
+
+  function renderProgress(data) {
+    var section = $("#progress");
+    if (!section) return;
+    var prog = data.progress;
+    if (!prog) { section.hidden = true; return; }
+    section.hidden = false;
+    // Global line.
+    var g = $("#progress-global");
+    g.textContent = "Global (tareas hoja): " +
+      (prog.global.state === "no_tasks"
+        ? "Sin tareas computables"
+        : prog.global.completed + "/" + prog.global.total +
+          " (" + percentLabel(prog.global.percent) + ")");
+    // By-type list.
+    var ul = $("#progress-by-type");
+    ul.textContent = "";
+    Object.keys(prog.by_type).forEach(function (t) {
+      var ind = prog.by_type[t];
+      var li = document.createElement("li");
+      li.dataset.type = t;
+      li.textContent = indicatorText(t, ind);
+      ul.appendChild(li);
+    });
+    // Own state: epics and initiatives, distinguishable from descendants.
+    var own = $("#progress-own");
+    own.textContent = "Finalización propia — Épicas: " +
+      (prog.own_state.epics.state === "no_tasks" ? "Sin épicas"
+        : prog.own_state.epics.completed + "/" + prog.own_state.epics.total) +
+      " · Iniciativas: " +
+      (prog.own_state.initiatives.state === "no_tasks" ? "Sin iniciativas"
+        : prog.own_state.initiatives.completed + "/" + prog.own_state.initiatives.total);
+    // Review: unknown types/statuses flagged, never silent.
+    var rev = $("#progress-review");
+    if (prog.review && prog.review.length) {
+      rev.hidden = false;
+      rev.textContent = "Pendiente de revisión: " +
+        prog.review.map(function (r) {
+          return r.key + " (" + r.reason + ")";
+        }).join(", ");
+    } else {
+      rev.hidden = true;
+      rev.textContent = "";
+    }
+    // Explanation.
+    $("#progress-explanation").textContent = prog.global.explanation || "";
+  }
+
   function targetsLabel(t) {
     if (!t) return "";
     var label = TARGET_LABELS[t.state] || t.state;
@@ -211,6 +277,8 @@
     } else {
       counts.textContent = "";
     }
+
+    renderProgress(data);
 
     if (data.sync.state === "syncing") {
       state.textContent = "Sincronización en curso…";

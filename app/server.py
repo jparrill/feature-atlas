@@ -19,7 +19,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from app import github, jira, pr as prmod, release, scope
+from app import github, jira, pr as prmod, progress, release, scope
 from app.storage import Storage
 
 log = logging.getLogger("feature-atlas")
@@ -46,10 +46,12 @@ def today_str() -> str:
 
 def build_project_data(release_row: dict | None, items: list[dict],
                        map_data: dict | None = None, counts: dict | None = None,
-                       pr_counts: dict | None = None) -> dict:
+                       pr_counts: dict | None = None,
+                       progress_data: dict | None = None) -> dict:
     if release_row is None:
         return {"release": None, "header": None, "items": [],
                 "map": None, "counts": None, "pr_counts": None,
+                "progress": None,
                 "sync": {"state": "idle"}}
     header = release.project_header(release_row, today=today_str())
     errors = [i for i in items if i.get("error")]
@@ -69,6 +71,7 @@ def build_project_data(release_row: dict | None, items: list[dict],
         "map": map_data,
         "counts": counts,
         "pr_counts": pr_counts,
+        "progress": progress_data,
         "sync": {"state": state,
                  "synced_at": next((i["synced_at"] for i in items if i.get("synced_at")), None)},
     }
@@ -182,6 +185,7 @@ def refresh_project(storage: Storage, jira_client: jira.JiraClient,
                              manual=[m["key"] for m in manual])
     map_data = scope.build_map(discovery, sc, rel["name"])
     counts = scope.scope_counts(map_data)
+    prog = progress.compute_progress(discovery, sc)
     # Discover PRs (Jira dev links + exact text references) and attach them.
     gh_client = gh_client if gh_client is not None \
         else getattr(FeatureAtlasHandler, "gh_client", None)
@@ -191,7 +195,7 @@ def refresh_project(storage: Storage, jira_client: jira.JiraClient,
     map_data = prmod.attach_prs(map_data, prs, associations, coverage)
     pr_counts = prmod.pr_counts(map_data)
     return build_project_data(rel, storage.sync_items(release_id),
-                              map_data, counts, pr_counts)
+                              map_data, counts, pr_counts, prog)
 
 
 PAGE = """<!doctype html>
@@ -255,6 +259,14 @@ PAGE = """<!doctype html>
       <h2 id="sync-title">Mapa del trabajo</h2>
       <p id="sync-state" role="status"></p>
       <p id="scope-counts"></p>
+      <section id="progress" aria-labelledby="progress-title" hidden>
+        <h3 id="progress-title">Avance (Jira)</h3>
+        <p id="progress-global" role="status"></p>
+        <ul id="progress-by-type" class="progress-list"></ul>
+        <p id="progress-own"></p>
+        <p id="progress-review" role="alert" hidden></p>
+        <p id="progress-explanation"></p>
+      </section>
       <ul id="initiatives" class="initiatives"></ul>
       <button id="retry-sync" type="button" class="btn" hidden>Reintentar consulta</button>
     </section>
@@ -401,6 +413,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
                                  manual=[m["key"] for m in manual])
         map_data = scope.build_map(discovery, sc, rel["name"])
         counts = scope.scope_counts(map_data)
+        prog = progress.compute_progress(discovery, sc)
         gh_client = self.gh_client
         prs, associations, coverage = discover_prs(
             self.storage, gh_client, discovery,
@@ -409,7 +422,7 @@ class FeatureAtlasHandler(BaseHTTPRequestHandler):
         pr_counts = prmod.pr_counts(map_data)
         self._json(200, build_project_data(
             rel, self.storage.sync_items(rel["id"]), map_data, counts,
-            pr_counts))
+            pr_counts, prog))
 
     def _read_form(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)

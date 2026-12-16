@@ -125,6 +125,25 @@ main { max-width: 60rem; margin: 1.5rem auto; padding: 0 1.25rem; }
 
 #scope-counts { color: var(--muted); font-size: 0.9rem; margin: 0 0 0.5rem; }
 
+/* --- Jira progress --- */
+#progress {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 1rem 1.25rem;
+  margin: 0 0 1rem;
+}
+#progress h3 { margin: 0 0 0.5rem; font-size: 1.1rem; }
+#progress-global { font-weight: 600; margin: 0 0 0.5rem; }
+#progress-by-type {
+  list-style: none; padding: 0; margin: 0 0 0.5rem;
+  display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem;
+}
+#progress-by-type li { font-size: 0.9rem; color: var(--ink); }
+#progress-own { color: var(--muted); font-size: 0.9rem; margin: 0 0 0.5rem; }
+#progress-review { color: var(--warn); font-size: 0.9rem; margin: 0 0 0.5rem; font-weight: 600; }
+#progress-explanation { color: var(--muted); font-size: 0.85rem; margin: 0; }
+
 #expand-scope {
   background: var(--panel);
   border: 1px solid var(--line);

@@ -1,7 +1,7 @@
 ---
 id: TQ-0004
 title: Descubrir PRs compartidos y consultar su estado desde el mapa
-status: todo
+status: done
 priority: normal
 assignee: coder
 labels:
@@ -9,7 +9,7 @@ labels:
 depends_on:
   - TQ-0003
 created: 2026-12-15T23:30:49+01:00
-updated: 2026-12-15T23:30:49+01:00
+updated: 2026-12-16T03:35:06+01:00
 ---
 
 ## Feature purpose
@@ -42,3 +42,19 @@ Incorporar consultas GitHub de solo lectura desde el servidor, utilizando enlace
 - e2e: `["python3","-m","checks.browser","pull-requests"]`
 - functional: `["python3","-m","checks.functional","pull-requests"]`
 - design: `["python3","-m","checks.design","pull-requests"]`
+
+---
+
+## Notes
+
+- 2026-12-16T03:35:06+01:00 — Verified commit ed9b084a99714180ee41196d11806138e7008929
+  Implemented github-pr-map: read-only GitHub client (app/github.py) restricted to authorized repos, Jira dev-link extraction, and a pure PR-association domain (app/pr.py) with exact word-boundary Jira-key matching, dev_link/text provenance, multi-evidence merging into one logical association, and the four association states (unverified/absent/unverifiable/verified) where a limited/partial/unauthorized search is never 'absent'. PRs are discovered from Jira dev links plus exact title/body references, attached to the existing map with per-issue pr_state, and rendered with repo/number/canonical link/base branch/four states (draft, open, merged, closed) and available review/CI/conflict/block signals (None when unavailable). A shared PR keeps one identity per repo#number and is counted once. Reference scenario shows hypershift and release PRs without manual entry; hypershift#10612 is reachable from CNTRLPLANE-5200 (text) and CNTRLPLANE-5276 (dev link). Offline tests use representative mock HTTP (mock_github.py) through the real project covering shared links, branches, four states, limited coverage and multiple evidences. User/operations docs updated; make build/test pass. All 7 approved gates pass (unit 28, integration 5, build, deploy, e2e, functional, design) with no regression to release/scope gates. No git repo in workspace; files left in place for the factory to commit.
+
+  unit: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/github-pr-map/1/checks-1/unit.log)
+  integration: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/github-pr-map/1/checks-1/integration.log)
+  build: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/github-pr-map/1/checks-1/build.log)
+  deploy: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/github-pr-map/1/checks-1/deploy.log)
+  e2e: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/github-pr-map/1/checks-1/e2e.log)
+  functional: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/github-pr-map/1/checks-1/functional.log)
+  design: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/github-pr-map/1/checks-1/design.log)
+  makefile: passed (/home/jparrill/.local/state/software-factory-pilot/runs/1414b04022e183c3230fe0ede51bb510/github-pr-map/1/checks-1/makefile.log)
